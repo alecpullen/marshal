@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import 'age.dart';
 import 'marshal_watch_model.dart' show marshalUpdatePrefix;
 import 'stack_store.dart';
 import 'thread_view_state.dart';
@@ -25,6 +26,9 @@ enum ReadingKind {
 
   /// A finished step, as one row.
   step,
+
+  /// Everything the turn has finished thinking, as one line.
+  thoughts,
 
   /// The step being worked on.
   current,
@@ -125,6 +129,93 @@ String writtenKey(String turnId) => 'written:$turnId';
 
 /// The key of a turn's footnote.
 String footnoteKey(String turnId) => 'footnote:$turnId';
+
+/// The key of the line for a turn's finished thinking.
+String thoughtsKey(String turnId) => 'thoughts:$turnId';
+
+/// The key that opens the thinking still going on.
+const liveThoughtKey = 'thoughts:live';
+
+/// The wire node id of the thinking still going on.
+const liveThinkingNodeId = 'think:live';
+
+/// Whether [node] is the thinking still going on.
+bool isLiveThinking(WireNode node) =>
+    (node.live ?? false) || node.id == liveThinkingNodeId;
+
+/// One finished thought.
+typedef Thought = ({String text, int durationMs});
+
+/// The finished thinking of [turnId], with the nodes it came from: its steps'
+/// thoughts and those outside any step. Blank ones are left out, and so is
+/// the live one. A missing duration is 0.
+({List<Thought> thoughts, List<String> nodes}) _thoughtsIn(
+  StackStore store,
+  String turnId, [
+  List<WireNode>? turnNodes,
+]) {
+  final thoughts = <Thought>[];
+  final nodes = <String>[];
+  final turns = turnNodes == null
+      ? [
+          for (final (id, top) in _turnsOf(store))
+            if (id == turnId) top,
+        ]
+      : [turnNodes];
+  void add(WireNode node, String? text, int? durationMs) {
+    final trimmed = (text ?? '').trim();
+    if (trimmed.isEmpty) return;
+    thoughts.add((text: trimmed, durationMs: durationMs ?? 0));
+    if (!nodes.contains(node.id)) nodes.add(node.id);
+  }
+
+  void walk(WireNode node) {
+    if (node.kind == 'step') {
+      for (final thought in node.step?.thoughts ?? const []) {
+        add(node, thought.text, thought.durationMs);
+      }
+      return;
+    }
+    if (node.kind == 'thinking') {
+      if (isLiveThinking(node)) return;
+      final thinking = node.thinking;
+      if (thinking == null) return;
+      add(node, thinking.text, thinking.durationMs);
+      return;
+    }
+    for (final child in node.children ?? const <String>[]) {
+      if (store.node(child) case final each?) walk(each);
+    }
+  }
+
+  for (final top in turns) {
+    for (final node in top) {
+      walk(node);
+    }
+  }
+  return (thoughts: thoughts, nodes: nodes);
+}
+
+/// What [turnId] has finished thinking, in order: the thoughts of its steps,
+/// and those outside any step. Blank ones are left out, and so is the live
+/// one. A missing duration is 0.
+List<Thought> thoughtsOf(StackStore store, String turnId) =>
+    _thoughtsIn(store, turnId).thoughts;
+
+/// What the line for [thoughts] says: "Thought for 12s" for one, "Thought 4
+/// times · 1m 10s" for several. A total of zero is not said: "Thought", or
+/// "Thought 4 times".
+String thoughtWords(List<Thought> thoughts) {
+  if (thoughts.isEmpty) return 'Thought';
+  final total = thoughts.fold<int>(0, (sum, t) => sum + t.durationMs);
+  // Decided in the unit that is printed: a sub-second total would say "0s".
+  final span = total >= 1000 ? spanOf(Duration(milliseconds: total)) : null;
+  if (thoughts.length == 1) {
+    return span == null ? 'Thought' : 'Thought for $span';
+  }
+  final times = 'Thought ${thoughts.length} times';
+  return span == null ? times : '$times · $span';
+}
 
 /// What a turn that a restart stopped says.
 const stoppedByRestart = 'Stopped by a restart';
@@ -671,9 +762,27 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
             open: view.openChoice(writtenKey(turnId)) ?? false,
           );
     var answerPlaced = false;
+    final thinking = _thoughtsIn(store, turnId, nodes);
+    final thoughtSources = thinking.nodes.toSet();
+    final thoughtsEntry = thinking.thoughts.isEmpty
+        ? null
+        : entry(
+            ReadingKind.thoughts,
+            thoughtsKey(turnId),
+            ids: thinking.nodes,
+            open: view.openChoice(thoughtsKey(turnId)) ?? false,
+            words: thoughtWords(thinking.thoughts),
+          );
     if (live || held || waits) {
       final steps = turn.steps;
       final current = steps.isEmpty ? null : steps.last;
+      var thoughtsPlaced = false;
+      void placeThoughts() {
+        if (thoughtsEntry == null || thoughtsPlaced) return;
+        entries.add(thoughtsEntry);
+        thoughtsPlaced = true;
+      }
+
       final finished = steps.isEmpty
           ? steps
           : steps.sublist(0, steps.length - 1);
@@ -705,6 +814,7 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
           final hidden = seen < folded;
           seen++;
           if (node.id == current?.id) {
+            placeThoughts();
             final open = view.openChoice(stepKey(node.id)) ?? false;
             final inProgress = [
               for (final id in node.children ?? const <String>[])
@@ -735,6 +845,13 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
           }
         } else if (seen < folded && !outside(node)) {
           continue;
+        } else if (node.kind == 'thinking' &&
+            isLiveThinking(node) &&
+            runningBelow) {
+          // The live thinking is named by the status line below, so it has no
+          // row of its own here.
+        } else if (thoughtSources.contains(node.id)) {
+          // Its words are in the line for the turn's finished thinking.
         } else if (last &&
             runningBelow &&
             !neverFolded(node) &&
@@ -745,6 +862,7 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
           workNode(node);
         }
       }
+      placeThoughts();
       footnote();
     } else {
       final hasWork = turn.work.isNotEmpty;
@@ -770,6 +888,9 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
           ),
         );
       }
+      if (thoughtsEntry != null && hasWork && open) {
+        entries.add(thoughtsEntry);
+      }
       for (final node in turn.work) {
         if (node.kind == 'step') {
           if (open) {
@@ -777,6 +898,8 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
           } else {
             flagged(node);
           }
+        } else if (thoughtSources.contains(node.id)) {
+          // Its words are in the line for the turn's finished thinking.
         } else if (open || outside(node)) {
           workNode(node);
         }
@@ -810,9 +933,12 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
               turn.endNode?.id ?? 'end:$turnId',
               words: words,
             );
+      final thoughtsBeforeAnswer = !hasWork && thoughtsEntry != null
+          ? thoughtsEntry
+          : null;
       if (answerFirst && answerEntry != null) {
         answerPlaced = true;
-        final said = [answerEntry, ?ending];
+        final said = [?thoughtsBeforeAnswer, answerEntry, ?ending];
         if (open) {
           entries.insertAll(workAt, said);
         } else if (hasWork) {
@@ -823,8 +949,10 @@ List<(String, List<WireNode>)> _turnsOf(StackStore store) => [
         } else {
           entries.insertAll(footnoteAt, said);
         }
-      } else if (ending != null) {
-        entries.add(ending);
+      } else {
+        // The thoughts line stands before the ending either way.
+        if (thoughtsBeforeAnswer != null) entries.add(thoughtsBeforeAnswer);
+        if (ending != null) entries.add(ending);
       }
     }
     if (answerEntry != null && !answerPlaced) entries.add(answerEntry);
@@ -853,6 +981,22 @@ void revealReading(StackStore store, ThreadViewState view, String nodeId) {
       view
         ..revealOpen(workKey(turnId))
         ..revealOpen(earlierKey(turnId));
+      // A match inside a thought opens the line that holds it.
+      if (node.kind == 'thinking') {
+        view.revealOpen(
+          isLiveThinking(node) ? liveThoughtKey : thoughtsKey(turnId),
+        );
+      }
+      final needle = view.findQuery.trim().toLowerCase();
+      if (node.kind == 'step' &&
+          needle.isNotEmpty &&
+          (node.step?.thoughts ?? const []).any(
+            (thought) =>
+                thought.text.trim().isNotEmpty &&
+                thought.text.toLowerCase().contains(needle),
+          )) {
+        view.revealOpen(thoughtsKey(turnId));
+      }
       if (top.kind == 'step') {
         view.revealOpen(stepKey(top.id));
         for (final group in projectActivity(store, top.children ?? const [])) {

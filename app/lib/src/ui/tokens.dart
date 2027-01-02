@@ -690,6 +690,9 @@ abstract final class Motion {
   static const Duration fast = Duration(milliseconds: 120);
   static const Duration base = Duration(milliseconds: 200);
   static const Duration emphasized = Duration(milliseconds: 300);
+
+  /// One sweep of the light through a `ThinkingWords`: 2.2 seconds.
+  static const Duration thinking = Duration(milliseconds: 2200);
   static const Curve curve = Curves.easeOutCubic;
 
   /// The least speed (logical pixels a second) of a horizontal fling that

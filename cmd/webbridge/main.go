@@ -1265,10 +1265,11 @@ func runWithFactoryRecovery(ctx context.Context, args []string, stdout, stderr i
 		}
 	}
 	if cfg.cwdRoot != "" {
+		cfg.cwdRoot = filepath.Clean(cfg.cwdRoot)
 		if err := bridge.ValidateProjectRoot(cfg.cwdRoot); err != nil {
 			return fmt.Errorf("--cwd-root %q: %w", cfg.cwdRoot, err)
 		}
-		if err := ws.AddProject(cfg.cwdRoot); err != nil {
+		if err := ws.RegisterProject(cfg.cwdRoot); err != nil {
 			return err
 		}
 	}

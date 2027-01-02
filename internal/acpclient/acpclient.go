@@ -84,6 +84,14 @@ type Host interface {
 	// ACP: trust/decide (exists).
 	DecideTrust(ctx context.Context, dir string, decision acpwire.TrustDecision) error
 
+	// DecideTrustWithHooks answers the trust prompt for dir together with the
+	// explicit executable-hook selections shown on the same screen. Every
+	// selection is validated against current fingerprints before anything is
+	// recorded; omitted hooks are never granted implicitly.
+	//
+	// ACP: trust/decide (exists).
+	DecideTrustWithHooks(ctx context.Context, dir string, decision acpwire.TrustDecision, selections []acpwire.HookSelection) error
+
 	// ProjectTrust reports the session's project trust as the engine decides
 	// it: the effective decision, the revision a review is of, and the files
 	// that revision covers. It is read-only, and it always reports the
@@ -1125,4 +1133,11 @@ type Session interface {
 	//
 	// ACP: session/recall_quote (exists).
 	RecallQuote(ctx context.Context, refs []acpwire.RecallRef, existingDraft string) (acpwire.RecallQuoteResult, error)
+
+	// Hooks is the one hook management call (§8): list, inspect, validate,
+	// save, toggle, review, preview, test, activity and retry. Structured
+	// failures travel in HooksReply.ErrorCode rather than as a Go error.
+	//
+	// ACP: session/hooks (exists).
+	Hooks(ctx context.Context, req acpwire.HooksRequest) (acpwire.HooksReply, error)
 }

@@ -782,11 +782,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST "+projectFrictionPath, s.projectFriction)
 	s.mux.HandleFunc("POST "+projectFrictionExamplePath, s.projectFrictionExample)
 	s.mux.HandleFunc("POST /api/projects", s.addProject)
+	s.mux.HandleFunc("GET /api/projects/removal", s.projectRemoval)
 	s.mux.HandleFunc("DELETE /api/projects", s.removeProject)
 	// Making a project from the Studio: blank, cloned or a folder already on
 	// the host (docs/studio-flutter/new-project.md).
 	s.newProjectRoutes()
 	s.mux.HandleFunc("GET /api/agents", s.listAgents)
+	// Hook management (§8): one session's management service, addressed to its
+	// owning session (an agent alias or a session id). Owner-sensitive actions
+	// are gated like the project trust owner action.
+	s.mux.HandleFunc("POST /api/agents/{id}/hooks", s.agentHooks)
 	s.mux.HandleFunc("GET /api/inbox", s.inbox)
 	// Who is asking, and whether this listener can believe the answer
 	// (who-did-what D1, D2). It is caller-scoped: the name it reports is the
@@ -1249,6 +1254,8 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.projectListsChanged()
+	s.fleet.emit(contract.ProjectAddedDelta{Kind: contract.DeltaProjectAdded, Project: body.Root})
 	writeJSON(w, http.StatusOK, s.fleet.ProjectStatus())
 }
 
@@ -1265,9 +1272,7 @@ func projectAddRefusal(root string) error {
 }
 
 func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Root string `json:"root"`
-	}
+	var body contract.RemoveProjectRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}
@@ -1275,23 +1280,46 @@ func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "root is required"})
 		return
 	}
-	if err := s.fleet.StopProject(body.Root); err != nil {
+	// The removal runs on the spelling the project was registered with, so
+	// the analysis, the stop and the removal itself all match the same root.
+	root := s.listedProjectRoot(body.Root)
+	// The removal is worked out before anything is stopped: unfinished work
+	// blocks it and changes nothing (remove-project R3), and the offered
+	// repositories are the ones this removal may disconnect (R9).
+	removal, err := s.projectRemovalFor(root)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if len(removal.OpenItems) > 0 {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":   fmt.Sprintf("%d unfinished work item(s) block removing the project", len(removal.OpenItems)),
+			"code":    "open_work",
+			"removal": removal,
+		})
+		return
+	}
+	if err := s.fleet.StopProject(root); err != nil {
 		writeErr(w, err)
 		return
 	}
 	for _, a := range s.fleet.ws.Agents() {
-		if a.Project == body.Root {
+		if a.Project == root {
 			s.fleet.dropGate(a.ID)
 		}
 	}
 	// Removal drops the project's identity and every grant naming it in one
 	// save, so it takes the policy lock: an authorization either sees the
 	// project or does not, and never sees it after its grants are gone.
-	if err := s.factoryAuth.withPolicy(func() error { return s.fleet.ws.RemoveProject(body.Root) }); err != nil {
+	if err := s.factoryAuth.withPolicy(func() error { return s.fleet.ws.RemoveProject(root) }); err != nil {
 		writeErr(w, err)
 		return
 	}
-	s.fleet.emit(contract.ProjectRemovedDelta{Kind: contract.DeltaProjectRemoved, Project: body.Root})
+	if body.Disconnect {
+		s.projectDisconnectAfterRemoval(removal)
+	}
+	s.projectListsChanged()
+	s.fleet.emit(contract.ProjectRemovedDelta{Kind: contract.DeltaProjectRemoved, Project: root})
 	writeJSON(w, http.StatusOK, s.fleet.ProjectStatus())
 }
 
@@ -2615,6 +2643,62 @@ func (s *Server) sessionRecallQuote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeRaw(w, result)
+}
+
+// agentHooks proxies session/hooks: one session's hook management service.
+// The agent is addressed by alias or session id, and every action is answered
+// by the owning session; the bridge decodes the body so only the typed
+// request crosses to the child. Actions that change the host's hooks or
+// consent state are owner actions: the socket always serves them, and a
+// network listener serves them only when provisioning enabled the owner action
+// (trustOwner, as project trust does).
+func (s *Server) agentHooks(w http.ResponseWriter, r *http.Request) {
+	raw, err := readBoundedBody(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	var body contract.HooksRequest
+	if err := decodeInto(raw, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	if hooksOwnerAction(body.Action) && !s.hooksOwnerAllowed(r) {
+		trustOwnerOff(w)
+		return
+	}
+	reg, _, sessionID, err := s.registryForSession(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	result, err := reg.Hooks(r.Context(), sessionID, body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeRaw(w, result)
+}
+
+// hooksOwnerAction reports whether action changes the host's hook
+// configuration or consent state, and so needs the owner.
+func hooksOwnerAction(action string) bool {
+	switch action {
+	case "save", "toggle", "review", "test", "retry":
+		return true
+	}
+	return false
+}
+
+// hooksOwnerAllowed reports whether r may perform an owner-sensitive hook
+// action: the socket's caller is the owner, and a network listener answers
+// only when provisioning enabled the owner action, the same gate project trust
+// uses.
+func (s *Server) hooksOwnerAllowed(r *http.Request) bool {
+	if actor, ok := ActorFrom(r.Context()); ok && actor.Kind == ActorOwner {
+		return true
+	}
+	return s.trustOwner
 }
 
 // sessionNode proxies one node's full detail.

@@ -197,6 +197,30 @@ class AgentsSection extends StatelessWidget {
   }
 }
 
+/// Opens one agent's detail as its row does: a configured agent's settings,
+/// or a found or project row read-only. It exists for a screen fixture that
+/// renders the detail on its first frame.
+void openAgentDetail(
+  BuildContext context,
+  AgentsModel model,
+  AgentRow row, {
+  String machine = 'this machine',
+  AgentRegistryModel? registry,
+  bool readOnly = false,
+}) => openSectionDetail<AgentRow>(
+  context,
+  model: model,
+  item: row,
+  title: row.title,
+  readOnly: readOnly,
+  detail: (context, row) => _AgentDetail(
+    model: model,
+    row: row,
+    machine: machine,
+    registry: registry,
+  ),
+);
+
 /// The words every agent's page opens with (plan 2 task 10): how signing in
 /// works, and how far Marshal's rules go.
 class _AgentsNote extends StatelessWidget {
@@ -419,6 +443,31 @@ class _ConfiguredFormState extends State<_ConfiguredForm> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (row.personal) ...[
+          Text(
+            "Google's terms do not let people share one account, so only its "
+            'owner can use it.',
+            style: e.small.tint(e.muted),
+          ),
+          if (row.ownerOnly && row.person.isNotEmpty) ...[
+            const SizedBox(height: Space.s4),
+            Text(
+              'Only ${row.person} can use it.',
+              style: e.small.tint(e.muted),
+            ),
+          ],
+          if (isAntigravityAgent(row)) ...[
+            const SizedBox(height: Space.s12),
+            Text(
+              'It runs from a folder of its own, with none of your own '
+              'Antigravity rules. Sign in once with:',
+              style: e.small.tint(e.muted),
+            ),
+            const SizedBox(height: Space.s4),
+            Text('marshal agents login antigravity', style: e.mono),
+          ],
+          const SizedBox(height: Space.s16),
+        ],
         Field(
           label: 'Label',
           hint: 'What you call it',
@@ -992,7 +1041,25 @@ class _DetectedDetail extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (row.personal) ...[
+          Text(
+            "Google's terms do not let people share one account, so only its "
+            'owner can use it.',
+            style: e.small.tint(e.muted),
+          ),
+          const SizedBox(height: Space.s8),
+        ],
         Text(row.description, style: e.body),
+        if (row.personal && isAntigravityAgent(row)) ...[
+          const SizedBox(height: Space.s12),
+          Text(
+            'It runs from a folder of its own, with none of your own '
+            'Antigravity rules. Sign in once with:',
+            style: e.small.tint(e.muted),
+          ),
+          const SizedBox(height: Space.s4),
+          Text('marshal agents login antigravity', style: e.mono),
+        ],
         if (docs.isNotEmpty) ...[
           const SizedBox(height: Space.s12),
           Text('Installs from', style: e.small.tint(e.muted)),
@@ -1064,6 +1131,14 @@ class _ProjectDetailState extends State<_ProjectDetail> {
           'Studio.',
           style: e.body.tint(e.muted),
         ),
+        if (widget.model.hasAntigravity) ...[
+          const SizedBox(height: Space.s12),
+          Text(
+            'Antigravity also starts the servers this project lists in '
+            '.agents/mcp_config.json.',
+            style: e.small.tint(e.muted),
+          ),
+        ],
         if (_error case final message?) ...[
           const SizedBox(height: Space.s12),
           Text(message, style: e.small.tint(e.err)),

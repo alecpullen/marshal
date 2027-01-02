@@ -84,7 +84,13 @@ func summaryTestItem(id, state string, rounds int, updated time.Time) FactoryIte
 
 func summaryRoute(t *testing.T, api FactoryAPI) *Server {
 	t.Helper()
-	return healthTestServer(t, api)
+	srv := healthTestServer(t, api)
+	// The fixture's items belong to /home/u/alpha, and a listed project's
+	// finished work is listed (remove-project R4).
+	if err := srv.fleet.ws.AddProject("/home/u/alpha"); err != nil {
+		t.Fatal(err)
+	}
+	return srv
 }
 
 func getSummaries(t *testing.T, srv *Server, query string) FactoryItemPage {

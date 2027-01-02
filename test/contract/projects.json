@@ -13,7 +13,58 @@
         "url": "https://github.com/acme/gone.git"
       }
     ],
-    "projectsDir": "/home/u/projects"
+    "projectsDir": "/home/u/projects",
+    "removed": [
+      {
+        "items": 2,
+        "removedAt": "2026-12-28T00:00:00Z",
+        "root": "/home/u/projects/personal",
+        "threads": 1
+      }
+    ]
+  },
+  "ProjectRemoval": {
+    "accessEnds": true,
+    "agents": [
+      "fix the build"
+    ],
+    "finishedItems": 3,
+    "openItems": [
+      {
+        "id": "fi-1",
+        "state": "draft",
+        "title": "Draft the thing"
+      }
+    ],
+    "repos": [
+      {
+        "hasToken": true,
+        "id": "repo-1",
+        "url": "https://github.com/acme/repo.git"
+      }
+    ],
+    "root": "/home/u/projects/personal",
+    "threads": 1
+  },
+  "ProjectRemovalItem": {
+    "id": "fi-1",
+    "state": "draft",
+    "title": "Draft the thing"
+  },
+  "ProjectRemovalRepo": {
+    "hasToken": true,
+    "id": "repo-1",
+    "url": "https://github.com/acme/repo.git"
+  },
+  "RemoveProjectRequest": {
+    "disconnect": true,
+    "root": "/home/u/projects/personal"
+  },
+  "RemovedProject": {
+    "items": 2,
+    "removedAt": "2026-12-28T00:00:00Z",
+    "root": "/home/u/projects/personal",
+    "threads": 1
   },
   "NewProjectRequest": {
     "branch": "main",

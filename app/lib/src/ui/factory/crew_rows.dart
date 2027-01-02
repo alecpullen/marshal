@@ -56,8 +56,7 @@ class _CrewRowsState extends State<CrewRows> {
   @override
   void initState() {
     super.initState();
-    if (!widget.builderOpen) return;
-    _open = _Role.builds;
+    if (widget.builderOpen) _open = _Role.builds;
     unawaited(_load());
   }
 
@@ -146,7 +145,7 @@ class _CrewRowsState extends State<CrewRows> {
                             text: '${role.label}  ',
                             style: e.body.tint(e.muted),
                           ),
-                          TextSpan(text: crewRoleName(_roleOf(role))),
+                          TextSpan(text: _roleWords(_roleOf(role))),
                         ],
                       ),
                       style: e.body,
@@ -213,7 +212,8 @@ class _CrewRowsState extends State<CrewRows> {
         if (pool.problem(choices.providers) == null) pool,
     ];
     String label(String each) => switch (each) {
-      'pool' => usable.length == 1 ? usable.single.name : 'A list',
+      'pool' =>
+        usable.length == 1 ? _poolLabel(usable.single, usable) : 'A list',
       'model' => 'A model',
       _ => 'An agent',
     };
@@ -280,6 +280,36 @@ class _CrewRowsState extends State<CrewRows> {
     ],
   ];
 
+  /// One pool's name as a person reads it, with its own name in brackets
+  /// when two pools share the same words.
+  static String _poolLabel(CrewPool pool, List<CrewPool> runnable) {
+    final words = pool.words.trim().isEmpty ? pool.name : pool.words.trim();
+    final same = runnable.where((other) {
+      final label = other.words.trim().isEmpty
+          ? other.name
+          : other.words.trim();
+      return label == words;
+    }).length;
+    return same > 1 ? '$words (${pool.name})' : words;
+  }
+
+  /// A role's words for the summary row, bracketing a pool's own name when
+  /// another runnable pool shares its words.
+  String _roleWords(FactoryOverviewRole role) {
+    final choices = _choices;
+    if (role.kind == 'pool' && choices != null) {
+      final runnable = [
+        for (final pool in choices.pools)
+          if (pool.problem(choices.providers) == null) pool,
+      ];
+      final name = (role.name ?? '').trim();
+      for (final pool in choices.pools) {
+        if (pool.name == name) return _poolLabel(pool, runnable);
+      }
+    }
+    return crewRoleName(role, pools: choices?.pools ?? const []);
+  }
+
   List<Widget> _pools(
     Ember e,
     _Role role,
@@ -294,7 +324,10 @@ class _CrewRowsState extends State<CrewRows> {
       OptionList(
         options: [
           for (final pool in runnable)
-            OptionItem(pool.name, description: pool.routes.join(', ')),
+            OptionItem(
+              _poolLabel(pool, runnable),
+              description: pool.routes.join(', '),
+            ),
         ],
         chosen: {
           for (final (i, pool) in runnable.indexed)

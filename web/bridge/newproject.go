@@ -165,6 +165,7 @@ func (s *Server) newProjectOptions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, contract.NewProjectOptions{
 		ProjectsDir: s.resolvedProjectsDir(),
 		Creations:   s.creations.list(),
+		Removed:     s.removedProjectViews(),
 	})
 }
 
@@ -305,6 +306,7 @@ func (s *Server) registerNewProject(root string) error {
 	if err := s.fleet.ws.AddProject(root); err != nil {
 		return err
 	}
+	s.projectListsChanged()
 	s.fleet.emit(contract.ProjectAddedDelta{Kind: contract.DeltaProjectAdded, Project: root})
 	return nil
 }

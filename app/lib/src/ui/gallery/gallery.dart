@@ -10,10 +10,59 @@ library;
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/widgets.dart' show ColoredBox;
+
 import '../../model/run_model.dart' show RunLane;
 import '../../model/section_model.dart';
 import '../kit/kit.dart';
 import '../sections/section_page.dart';
+
+/// The file-name form of a gallery section's [name]: lower case, with every run
+/// of characters other than letters and digits as one hyphen, and none at
+/// either end. 'RowMotion, Announcer' is 'rowmotion-announcer'.
+String gallerySlug(String name) => name
+    .toLowerCase()
+    .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+    .replaceAll(RegExp(r'^-+|-+$'), '');
+
+/// One section of the gallery: its label and its specimens on the page's own
+/// background, in a boundary that is pictured by itself.
+class GallerySection extends StatelessWidget {
+  const GallerySection({
+    super.key,
+    required this.name,
+    required this.specimens,
+  });
+
+  final String name;
+  final List<Widget> specimens;
+
+  /// The key of the boundary a test pictures.
+  static Key pictureKey(String name) =>
+      ValueKey('gallery-section-${gallerySlug(name)}');
+
+  @override
+  Widget build(BuildContext context) {
+    final e = Ember.of(context);
+    return RepaintBoundary(
+      key: pictureKey(name),
+      child: ColoredBox(
+        color: e.bg,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Label(name),
+            const SizedBox(height: Space.s12),
+            for (final (i, specimen) in specimens.indexed) ...[
+              if (i > 0) const SizedBox(height: Space.s12),
+              specimen,
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 /// The gallery. With [state] it draws that §7 state instead of its content,
 /// as every screen that shows data must be able to.
@@ -123,6 +172,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('GateList', _gateLists()),
         ..._section('Rows', _rows()),
         ..._section('PropertyList', _propertyLists()),
+        ..._section('FactList', _factLists()),
         ..._section('WorkRow', _workRows()),
         ..._section('LargeTitleScaffold', _largeTitles()),
         ..._section('PlanChecklist', _planChecklists()),
@@ -149,6 +199,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('PrCard', _pulls()),
         ..._section('ThreadRow', _threads()),
         ..._section('TalkRow', _talkRows()),
+        ..._section('WatchBox', _watchBoxes(context)),
         ..._section('TurnPrompt', _turnPrompts()),
         ..._section('StepHeader', _stepHeaders()),
         ..._section('TaskCard', _taskCards()),
@@ -158,6 +209,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('ToolRow', _toolRows()),
         ..._section('Narration', _narrations()),
         ..._section('Notice', _notices()),
+        ..._section('ThinkingPeek, ThoughtLine', _thinking()),
         ..._section('OutputBlock', _outputBlocks()),
         ..._section('CodeDisplay', _codeDisplays()),
         ..._section('LiveRow', _liveRows()),
@@ -170,8 +222,9 @@ class _GalleryState extends State<Gallery> {
         ..._section('GaugeButton', _gaugeButtons()),
         ..._section('ProviderBlock', _providerBlocks()),
         ..._section('InferencePanel', _inferencePanels()),
-        ..._section('Segmented, Toggle', _controls()),
+        ..._section('Segmented, Toggle, TickRow', _controls()),
         ..._section('OrderList', _orderLists()),
+        ..._section('GroupCard', _groupCards()),
         ..._section('AttentionLine', [
           AttentionLine(
             'Ollama is paused until 23:40. Its work is going to Openscale.',
@@ -309,12 +362,7 @@ class _GalleryState extends State<Gallery> {
   ];
 
   List<Widget> _section(String name, List<Widget> specimens) => [
-    Label(name),
-    const SizedBox(height: Space.s12),
-    for (final (i, specimen) in specimens.indexed) ...[
-      if (i > 0) const SizedBox(height: Space.s12),
-      specimen,
-    ],
+    GallerySection(name: name, specimens: specimens),
     const SizedBox(height: Space.s32),
   ];
 
@@ -1115,6 +1163,21 @@ class _GalleryState extends State<Gallery> {
           const Property('Checks', '1 of 1 passed', tone: Status.ready),
           const Property('Started', '5h ago by you'),
           Property('Owner', 'Urgent fix', onTap: _noop),
+        ],
+      ),
+    ),
+  ];
+
+  /// A confirmation's short facts: a muted word in a fixed column and what it
+  /// stands for beside it.
+  List<Widget> _factLists() => [
+    _narrow(
+      Layout.reading,
+      const FactList(
+        facts: [
+          Fact('Stops', '1 idle agent, “hello claude”'),
+          Fact('Hidden', '4 finished work items, 1 thread'),
+          Fact('Stays', 'The folder, its branches and its open pull requests'),
         ],
       ),
     ),
@@ -2009,7 +2072,33 @@ class _GalleryState extends State<Gallery> {
             age: '2m',
             ageTip: '2026-11-17 11:52',
             selected: true,
+            asks: true,
+            open: false,
+            onToggle: _noop,
             onTap: _noop,
+          ),
+          TalkRow(
+            title: 'Sign-in after a password change',
+            line: 'Should other devices be signed out too?',
+            status: Status.needsYou,
+            age: '6m',
+            ageTip: '2026-11-17 11:46',
+            asks: true,
+            open: true,
+            onToggle: _noop,
+            onTap: _noop,
+            detail: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Btn('Yes, all of them', expand: true, onTap: _noop),
+                const SizedBox(height: Space.s8),
+                Btn(
+                  'Only when the person asks for it',
+                  expand: true,
+                  onTap: _noop,
+                ),
+              ],
+            ),
           ),
           TalkRow(
             title: 'Sign-in redirect',
@@ -2023,6 +2112,51 @@ class _GalleryState extends State<Gallery> {
       ),
     ),
   ];
+
+  List<Widget> _watchBoxes(BuildContext context) {
+    final e = Ember.of(context);
+    return [
+      _narrow(
+        Layout.workList,
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            WatchBox(
+              title: 'Factory watch',
+              line: 'Watching 13 items',
+              open: false,
+              onToggle: _noop,
+              onTap: _noop,
+            ),
+            const SizedBox(height: Space.s12),
+            WatchBox(
+              title: 'Factory watch',
+              line: 'Watching 13 items',
+              question: 'Which of two items should go first?',
+              open: false,
+              onToggle: _noop,
+              onTap: _noop,
+            ),
+            const SizedBox(height: Space.s12),
+            WatchBox(
+              title: 'Factory watch',
+              line: 'Watching 13 items',
+              open: true,
+              onToggle: _noop,
+              onTap: _noop,
+              child: Padding(
+                padding: const EdgeInsets.all(Space.s12),
+                child: Text(
+                  'The question, its answers, the updates and a message.',
+                  style: e.small,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ];
+  }
 
   List<Widget> _tabBarBottoms() => [
     _narrow(
@@ -3043,6 +3177,25 @@ class _GalleryState extends State<Gallery> {
       Toggle(value: false, tooltip: 'Wait for a lane', onChanged: (_) {}),
       const Toggle(value: false, tooltip: 'Not set here', onChanged: null),
     ]),
+    _narrow(
+      Layout.reading,
+      TickRow(
+        label: 'Also disconnect its repository',
+        description:
+            'Deletes the token saved for the repository. Nothing changes at '
+            'the forge.',
+        value: true,
+        onChanged: (_) {},
+      ),
+    ),
+    _narrow(
+      Layout.reading,
+      const TickRow(
+        label: 'Also disconnect its repository',
+        value: false,
+        onChanged: null,
+      ),
+    ),
   ];
 
   List<Widget> _orderLists() => [
@@ -3070,6 +3223,65 @@ class _GalleryState extends State<Gallery> {
         onRemove: (_) {},
         onChange: (_) {},
         onAdd: () {},
+      ),
+    ),
+  ];
+
+  List<Widget> _groupCards() => [
+    _narrow(
+      Layout.inference,
+      GroupCard(
+        name: 'DeepSeek V4.1 Flash',
+        shared: true,
+        onEdit: _nothing,
+        onShared: (_) {},
+        onKeep: (_) {},
+        onRemove: (_) {},
+        rows: const [
+          GroupCardRow(
+            provider: 'Ollama Cloud',
+            model: 'deepseek-v4.1-flash:1214',
+            words: '34% of today\u2019s share left',
+            fraction: 0.34,
+            note: '2 working',
+          ),
+          GroupCardRow(
+            provider: 'Opencode Go',
+            model: 'deepseek-v4.1-flash',
+            words: '92% of today\u2019s share left',
+            fraction: 0.92,
+            next: true,
+          ),
+          GroupCardRow(
+            provider: 'Openscale',
+            model: 'deepseek/deepseek-v4.1-flash',
+            words: 'No usage limit',
+            lanes: 2,
+            busy: 2,
+            note: 'Both lanes busy',
+          ),
+        ],
+      ),
+    ),
+    _narrow(
+      Layout.inference,
+      GroupCard(
+        name: 'DeepSeek V4.1 Flash',
+        shared: false,
+        onEdit: _nothing,
+        onShared: (_) {},
+        onKeep: (_) {},
+        onRemove: (_) {},
+        rows: const [
+          GroupCardRow(
+            provider: 'Opencode Go',
+            model: 'deepseek-v4.1-flash',
+            words: 'Does not say what is left',
+            warning:
+                'Opencode Go now serves build 0105 here. This group was made '
+                'with 1214.',
+          ),
+        ],
       ),
     ),
   ];
@@ -3410,6 +3622,85 @@ class _GalleryState extends State<Gallery> {
                 'Limit: 512 MiB of working tree.\n'
                 'Recover: raise snapshot.max_bytes, then run '
                 '/snapshots verify.',
+          ),
+        ],
+      ),
+    ),
+  ];
+
+  /// [ThinkingWords] is drawn by [StatusLine] with `thinking: true`.
+  List<Widget> _thinking() => [
+    _narrow(
+      Layout.reading,
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          StatusLine(
+            'Thinking',
+            since: _gallerySince,
+            now: _galleryNow,
+            thinking: true,
+            child: ThinkingPeek(
+              'The parser is the first stop. The fixtures it reads matter '
+              'more than the rest.\n'
+              'So I am reading the parser first, then the fixtures it loads.',
+              open: false,
+              onToggle: _noop,
+            ),
+          ),
+          const SizedBox(height: Space.s16),
+          StatusLine(
+            'Thinking',
+            since: _gallerySince,
+            now: _galleryNow,
+            thinking: true,
+            child: ThinkingPeek(
+              'The parser is the first stop. The fixtures it reads matter '
+              'more than the rest.\n'
+              'So I am reading the parser first, then the fixtures it loads.\n'
+              'Nothing in the tests loads the rest.',
+              open: true,
+              onToggle: _noop,
+            ),
+          ),
+          const SizedBox(height: Space.s16),
+          ThoughtLine(
+            words: 'Thought for 12s',
+            thoughts: const [
+              (
+                text:
+                    'The parser is the first stop, and the fixtures it reads '
+                    'matter more, so I read them both.\n'
+                    'The fixtures it reads matter more.',
+                time: '12s',
+              ),
+            ],
+            open: false,
+            onToggle: _noop,
+          ),
+          ThoughtLine(
+            words: 'Thought for 12s',
+            thoughts: const [
+              (
+                text:
+                    'The parser is the first stop.\n'
+                    'The fixtures it reads matter more.',
+                time: '12s',
+              ),
+            ],
+            open: true,
+            onToggle: _noop,
+          ),
+          ThoughtLine(
+            words: 'Thought 4 times · 1m 10s',
+            thoughts: const [
+              (text: 'The parser is the first stop.', time: '10s'),
+              (text: 'The fixtures it reads matter more.', time: '10s'),
+              (text: 'Nothing loads the rest.', time: '25s'),
+              (text: 'So I leave them alone.', time: '25s'),
+            ],
+            open: true,
+            onToggle: _noop,
           ),
         ],
       ),

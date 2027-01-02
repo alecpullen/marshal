@@ -68,6 +68,9 @@ type Entry struct {
 	Enabled     bool
 	Active      bool
 	Legacy      bool
+	// Invalid marks an entry rejected by validation or a duplicate id; the
+	// typed signal clients and management use instead of parsing Reason.
+	Invalid bool
 }
 
 // Catalog is the resolved, ordered set of hooks for one project context.
@@ -554,6 +557,7 @@ func Resolve(layers []config.HookLayer, native []Native, personal map[Key]bool, 
 			}
 			if len(reasons) > 0 {
 				e.Active = false
+				e.Invalid = true
 				e.Reason = strings.Join(reasons, "; ")
 				cat.Entries = append(cat.Entries, *e)
 				continue
@@ -737,6 +741,90 @@ func Match(e Entry, in Input) (bool, string) {
 		return false, "paths: excluded"
 	}
 	return false, "paths: no path matched"
+}
+
+// MatchFilters explains how each filter (event, tool matcher, include and
+// exclude patterns) treated the input, for a match preview. It never executes
+// anything and its overall result agrees with Match.
+func MatchFilters(e Entry, in Input) (bool, []string) {
+	var filters []string
+	matched := true
+	event := entryEvent(e)
+	if event == in.Event {
+		filters = append(filters, fmt.Sprintf("event %q matches", event))
+	} else {
+		matched = false
+		filters = append(filters, fmt.Sprintf("event %q does not match %q", event, in.Event))
+	}
+	if in.Event != EventTurnEnd {
+		matcher := e.Definition.Matcher
+		switch {
+		case matcher == "" || matcher == "*":
+			filters = append(filters, "tool: all tools")
+		case matchToolPattern(matcher, in.ToolName):
+			filters = append(filters, fmt.Sprintf("tool matcher %q matches %q", matcher, in.ToolName))
+		default:
+			matched = false
+			filters = append(filters, fmt.Sprintf("tool matcher %q does not match %q", matcher, in.ToolName))
+		}
+	}
+	paths := e.Definition.Paths
+	exclude := e.Definition.Exclude
+	if len(paths) == 0 && len(exclude) == 0 {
+		filters = append(filters, "paths: no path filter")
+		return matched, filters
+	}
+	if len(paths) > 0 {
+		filters = append(filters, "paths include: "+strings.Join(paths, ", "))
+	}
+	if len(exclude) > 0 {
+		filters = append(filters, "paths exclude: "+strings.Join(exclude, ", "))
+	}
+	if len(in.Paths) == 0 {
+		filters = append(filters, "paths: no known paths")
+		matched = false
+		return matched, filters
+	}
+	sawIncluded := false
+	for _, p := range in.Paths {
+		if !validRelativePath(p) {
+			continue
+		}
+		if len(paths) > 0 {
+			included := false
+			for _, pat := range paths {
+				if pathMatch(pat, p) {
+					included = true
+					break
+				}
+			}
+			if !included {
+				filters = append(filters, fmt.Sprintf("path %q not included", p))
+				continue
+			}
+		}
+		sawIncluded = true
+		excluded := false
+		for _, pat := range exclude {
+			if pathMatch(pat, p) {
+				excluded = true
+				break
+			}
+		}
+		if excluded {
+			filters = append(filters, fmt.Sprintf("path %q excluded", p))
+			continue
+		}
+		filters = append(filters, fmt.Sprintf("path %q qualifies", p))
+		return matched, filters
+	}
+	matched = false
+	if sawIncluded {
+		filters = append(filters, "paths: excluded")
+	} else {
+		filters = append(filters, "paths: no path matched")
+	}
+	return matched, filters
 }
 
 func validRelativePath(p string) bool {

@@ -56,6 +56,7 @@ func newSession(d Deps) *Session {
 		work:                  d.Work,
 		setInteraction:        d.SetInteraction,
 		setEffort:             d.SetEffort,
+		manageHooks:           d.ManageHooks,
 		runner:                d.Runner,
 		review:                d.Review,
 		runAgent:              d.RunAgent,

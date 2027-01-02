@@ -94,11 +94,17 @@ func (h *Host) TrustPrompt() acpwire.TrustPromptResult {
 
 // DecideTrust answers the trust prompt for dir.
 func (h *Host) DecideTrust(ctx context.Context, dir string, decision acpwire.TrustDecision) error {
+	return h.DecideTrustWithHooks(ctx, dir, decision, nil)
+}
+
+// DecideTrustWithHooks answers the trust prompt together with the explicit
+// hook selections shown beside it.
+func (h *Host) DecideTrustWithHooks(ctx context.Context, dir string, decision acpwire.TrustDecision, selections []acpwire.HookSelection) error {
 	sessionID, err := h.currentID()
 	if err != nil {
 		return err
 	}
-	params := acpwire.TrustDecideParams{SessionID: sessionID, Dir: dir, Decision: decision}
+	params := acpwire.TrustDecideParams{SessionID: sessionID, Dir: dir, Decision: decision, HookSelections: selections}
 	return h.conn.Call(ctx, acpwire.MethodTrustDecide, params, nil)
 }
 

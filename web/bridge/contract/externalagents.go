@@ -55,6 +55,8 @@ type ExternalAgent struct {
 	Person string `json:"person,omitempty"`
 	// OwnerOnly says only Person may send messages on this sign-in.
 	OwnerOnly bool `json:"ownerOnly,omitempty"`
+	// Personal says only its owner should use it, by its maker's terms.
+	Personal bool `json:"personal,omitempty"`
 }
 
 // AgentOption is one choice an external agent offers for a session: its model,
@@ -106,6 +108,8 @@ type DetectedAgent struct {
 	Keys       []string `json:"keys,omitempty"`
 	OwnSignIn  bool     `json:"ownSignIn,omitempty"`
 	Docs       string   `json:"docs,omitempty"`
+	// Personal says only its owner should use it, by its maker's terms.
+	Personal bool `json:"personal,omitempty"`
 	// Installed says the programs it needs are on this machine. Missing names
 	// the ones that are not.
 	Installed bool     `json:"installed"`

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../client/bridge_client.dart';
 import '../client/contract.g.dart';
 import 'model_choices.dart';
+import 'model_group_model.dart';
 
 export '../client/contract.g.dart'
     show
@@ -20,12 +21,16 @@ export 'model_choices.dart';
 /// One provider list as a choice.
 @immutable
 class CrewPool {
-  const CrewPool(this.name, this.routes);
+  const CrewPool(this.name, this.routes, {this.words = ''});
 
   final String name;
 
   /// Its models in the order it tries them.
   final List<String> routes;
+
+  /// Its name as a person reads it: the group's or the one model's display
+  /// name when it draws from one group or has one model, else its own name.
+  final String words;
 
   /// Why it cannot be chosen, or null.
   String? problem(Set<String> providers) {
@@ -73,7 +78,7 @@ Future<CrewChoices> loadCrewChoices(BridgeClient client, {String? root}) async {
       for (final pool in settings.settings.providerPools ?? const [])
         CrewPool(pool.name, [
           for (final route in pool.routes ?? const []) route.model,
-        ]),
+        ], words: poolWords(pool)),
     ],
     models: modelChoicesOf(models),
     providers: models.providers.keys.toSet(),
@@ -81,14 +86,23 @@ Future<CrewChoices> loadCrewChoices(BridgeClient client, {String? root}) async {
   );
 }
 
-/// A role's name as a person reads it.
-String crewRoleName(FactoryOverviewRole role) {
+/// A role's name as a person reads it. A pool shows its words when [pools]
+/// knows them: the group's or the one model's display name.
+String crewRoleName(
+  FactoryOverviewRole role, {
+  List<CrewPool> pools = const [],
+}) {
   final name = (role.name ?? '').trim();
-  return switch (role.kind) {
-    'none' => 'Not set',
-    _ when name.isEmpty => 'Not set',
-    _ => name,
-  };
+  if (role.kind == 'none' || name.isEmpty) return 'Not set';
+  if (role.kind == 'pool') {
+    for (final pool in pools) {
+      if (pool.name == name) {
+        final words = pool.words.trim();
+        if (words.isNotEmpty) return words;
+      }
+    }
+  }
+  return name;
 }
 
 /// The providers of a list's models in order, each once: "openscale first,

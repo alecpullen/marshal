@@ -8,7 +8,7 @@ import 'fleet_store.dart' show describeFailure;
 // A creation's own type reaches the sheet through the model, so `ui/` reads
 // `model/` and never `client/` (test/boundary_test.dart).
 export '../client/contract.g.dart'
-    show CreationState, ProjectCreation, Credential;
+    show CreationState, ProjectCreation, Credential, RemovedProject;
 
 /// The three ways a project is made from the Studio
 /// (docs/studio-flutter/new-project.md decision 1).
@@ -58,6 +58,21 @@ class NewProjectModel extends ChangeNotifier {
            ? host
            : (clients.isEmpty ? null : clients.keys.first);
 
+  /// A model seeded for the screen registry and widget tests: no bridge is
+  /// called, the host's folder and [removed] list are already known.
+  factory NewProjectModel.fixture({
+    List<RemovedProject> removed = const [],
+    String host = 'local',
+    String projectsDir = '/home/u/projects',
+  }) {
+    final model = NewProjectModel(clients: const {}, host: host);
+    model._host = host;
+    model._projectsDir = projectsDir;
+    model._removed = removed;
+    model._fixture = true;
+    return model;
+  }
+
   final Map<String, BridgeClient> _clients;
 
   /// How long a clone is left between reads of its creation.
@@ -75,6 +90,7 @@ class NewProjectModel extends ChangeNotifier {
   bool _pathEdited = false;
 
   String? _projectsDir;
+  List<RemovedProject> _removed = const [];
   bool _loading = false;
   String? _loadFailure;
   List<Credential> _credentials = const [];
@@ -84,6 +100,8 @@ class NewProjectModel extends ChangeNotifier {
   bool _busy = false;
   String? _failure;
   ProjectCreation? _creation;
+  String? _restoredRoot;
+  bool _fixture = false;
   bool _disposed = false;
 
   /// Every host a project can be made on, in the order the Studio lists them.
@@ -107,6 +125,10 @@ class NewProjectModel extends ChangeNotifier {
 
   /// The host's projects folder, once it has said.
   String? get projectsDir => _projectsDir;
+
+  /// The projects this host's people removed, newest first, ready to add
+  /// back. Empty before the options are read, and when none were removed.
+  List<RemovedProject> get removed => List.unmodifiable(_removed);
 
   /// The host's projects folder is being read.
   bool get loading => _loading;
@@ -145,6 +167,13 @@ class NewProjectModel extends ChangeNotifier {
   /// The folder of the project the host made, once it is registered.
   String? get created =>
       _creation?.state == CreationState.creationReady ? _creation!.root : null;
+
+  /// The root of the removed project last added back through [addBack], once
+  /// it is registered; null for a newly made project.
+  String? get restoredRoot {
+    final root = _restoredRoot;
+    return created == null ? null : root;
+  }
 
   /// Why the project cannot be made yet, or null when it can.
   String? get problem {
@@ -186,6 +215,10 @@ class NewProjectModel extends ChangeNotifier {
 
   /// Reads the host's projects folder, and fills the folder from it.
   Future<void> load() async {
+    if (_fixture) {
+      _notify();
+      return;
+    }
     final host = _host;
     final client = host == null ? null : _clients[host];
     if (client == null) {
@@ -203,6 +236,7 @@ class NewProjectModel extends ChangeNotifier {
       final options = await client.newProjectOptions();
       if (asked != _host) return;
       _projectsDir = options.projectsDir;
+      _removed = options.removed;
       try {
         final credentials = await client.credentials();
         if (asked != _host) return;
@@ -230,6 +264,7 @@ class NewProjectModel extends ChangeNotifier {
     if (host == _host || !_clients.containsKey(host)) return;
     _host = host;
     _projectsDir = null;
+    _removed = const [];
     _credentials = const [];
     _credential = null;
     _credentialsFailure = null;
@@ -314,10 +349,37 @@ class NewProjectModel extends ChangeNotifier {
     _path = _way == NewProjectWay.existing ? base : '$base${_name.trim()}';
   }
 
+  /// Adds a project this host removed back at [root], as *Existing folder*
+  /// does: it sends that folder's own path and reports through [created] the
+  /// same way. A failure stays in [failure] where the sheet already shows one.
+  Future<void> addBack(String root) async {
+    if (_busy) return;
+    _way = NewProjectWay.existing;
+    _path = root.trim();
+    _pathEdited = true;
+    _failure = null;
+    _creation = null;
+    _restoredRoot = root;
+    _notify();
+    await _create(restoring: true);
+    if (created != null && _removed.any((entry) => entry.root == root)) {
+      _removed = [
+        for (final entry in _removed)
+          if (entry.root != root) entry,
+      ];
+      _notify();
+    }
+  }
+
   /// Asks the host to make the project, and for a clone, follows it to its
   /// end. A refusal is kept in the bridge's words, and what was typed stays.
-  Future<void> create() async {
+  Future<void> create() => _create();
+
+  /// The one creation path. [restoring] keeps the removed root an [addBack]
+  /// set; an ordinary creation clears it, so it is never reported as restored.
+  Future<void> _create({bool restoring = false}) async {
     if (!canCreate) return;
+    if (!restoring) _restoredRoot = null;
     final host = _host;
     final client = host == null ? null : _clients[host];
     if (client == null) {

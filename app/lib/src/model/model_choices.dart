@@ -140,10 +140,22 @@ class RouteSpec {
       final ordered = <String>[];
       final optionModel = options['model'];
       if (optionModel != null) ordered.add(optionModel);
-      final effort = options['effort'];
+      String? effort;
+      for (final id in const ['effort', 'thought_level']) {
+        final value = options[id];
+        if (value != null) {
+          effort = value;
+          break;
+        }
+      }
       if (effort != null) ordered.add(effort);
       final rest =
-          options.keys.where((id) => id != 'model' && id != 'effort').toList()
+          options.keys
+              .where(
+                (id) =>
+                    id != 'model' && id != 'effort' && id != 'thought_level',
+              )
+              .toList()
             ..sort();
       for (final id in rest) {
         ordered.add(options[id]!);
@@ -284,6 +296,42 @@ List<ModelChoice> modelChoicesOf(ModelsConfig config) {
 
   final refs = byRef.keys.toList()..sort();
   return List.unmodifiable([for (final ref in refs) byRef[ref]!]);
+}
+
+/// Whether [provider] names Antigravity: its own agent provider or one of its
+/// accounts.
+bool isAntigravityProvider(String provider) {
+  final agent = provider.startsWith('agent:')
+      ? provider.substring('agent:'.length)
+      : provider;
+  return agent == 'antigravity' || agent.startsWith('antigravity@');
+}
+
+/// Whether [choice] is one of Antigravity's Claude models: a model whose id
+/// starts with claude- on Antigravity's provider. It is listed in every picker,
+/// and never suggested, recommended or made a default.
+bool isAgentClaudeModel(ModelChoice choice) =>
+    isAntigravityProvider(choice.provider) &&
+    choice.model.toLowerCase().startsWith('claude-');
+
+/// The choices every picker lists: all of them, Antigravity's Claude models
+/// included.
+List<ModelChoice> pickerModelChoices(Iterable<ModelChoice> choices) =>
+    List.unmodifiable(choices);
+
+/// The choices a suggestion, a recommendation or a default may name: the same
+/// list without Antigravity's Claude models.
+List<ModelChoice> suggestedModelChoices(Iterable<ModelChoice> choices) =>
+    List.unmodifiable([
+      for (final choice in choices)
+        if (!isAgentClaudeModel(choice)) choice,
+    ]);
+
+/// The same rule for a model reference string.
+bool isAgentClaudeModelRef(String ref) {
+  final (provider, model) = ModelChoice.split(ref);
+  return isAntigravityProvider(provider) &&
+      model.toLowerCase().startsWith('claude-');
 }
 
 /// The thinking levels to offer for [modelRef]: the ones the model advertises,

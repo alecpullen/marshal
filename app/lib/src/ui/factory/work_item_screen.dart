@@ -221,6 +221,7 @@ class WorkItemScreen extends StatefulWidget {
     this.onDoNotWait,
     this.onShareMore,
     this.onChangeShareModel,
+    this.onChangeModel,
     this.onShareIgnore,
     this.shareWindow = 'week',
     this.shareUntil,
@@ -500,6 +501,10 @@ class WorkItemScreen extends StatefulWidget {
   /// answers why it failed, or null. Null leaves that button out.
   final Future<String?> Function()? onShareMore;
   final VoidCallback? onChangeShareModel;
+
+  /// Opens who does [role] for this item, or gives it back to the default.
+  /// Null leaves *Change* off the item's route row.
+  final void Function(RouteRole role, bool follows)? onChangeModel;
   final Future<String?> Function()? onShareIgnore;
 
   /// The plan window the share is of: "week" or "month".
@@ -1023,7 +1028,11 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
       // Nothing waits on the person here, so the one thing happening is said
       // (O2).
       if (live && !asked && data != null) ...[
-        NowBox(happening: data.now, now: _now),
+        NowBox(happening: _nowHeading(item, data.now), now: _now),
+      ],
+      if (item.turns.isNotEmpty) ...[
+        const SizedBox(height: Space.s24),
+        ..._whoDoesTheWork(context, item),
       ],
       // The steps the item's workers could not do are the person's (design
       // D4): they are listed under their own heading, in the workers' words,
@@ -1445,7 +1454,6 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     final failed = item.checks.any(
       (check) => check.state == WorkItemCheckState.failed,
     );
-    final model = _modelOf(item);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1491,7 +1499,6 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
                       onTap: _openPr(context, pull),
                       tone: failed ? Status.failed : null,
                     ),
-                  ..._turnProperties(item, model),
                   if (hasUsage)
                     Property(
                       'Spend',
@@ -1614,26 +1621,147 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
   String? _modelOf(WorkItemView item) {
     for (final row in item.now) {
       if (row.name != 'Route') continue;
-      final model = row.description.split(' · ').first.trim();
+      final model = row.description.split(' \u00B7 ').first.trim();
       if (model.isNotEmpty) return model;
     }
     return null;
   }
 
-  /// Who builds and who reviews, or the one model when neither is known.
-  List<Property> _turnProperties(WorkItemView item, String? model) => [
-    if (item.turns.isEmpty && model != null)
-      Property('Model', model, mono: true),
-    for (final turn in item.turns)
-      Property(turn.label, turn.value, note: turn.reason),
-  ];
+  /// The heading of a running turn names its provider (model groups G6).
+  ///
+  /// Only the daemon's model-turn titles are rewritten: a working state that
+  /// is not a turn (fixing checks, publishing, bringing the branch up to date)
+  /// keeps its own words rather than claiming a provider is building.
+  FactoryOverviewNow _nowHeading(
+    WorkItemView item,
+    FactoryOverviewNow happening,
+  ) {
+    if (happening.kind != 'working') return happening;
+    final title = happening.title.trim();
+    final RouteRole? role;
+    if (title == 'Building the change' || title.startsWith('Building step ')) {
+      role = RouteRole.implementer;
+    } else if (title == 'Reviewing the change' ||
+        RegExp(r'^Reviewing round \d+$').hasMatch(title)) {
+      role = RouteRole.reviewer;
+    } else {
+      return happening;
+    }
+    final turn = item.turns
+        .where(
+          (t) =>
+              t.role == role ||
+              (role == RouteRole.reviewer &&
+                  t.role == RouteRole.followUpReviewer),
+        )
+        .firstOrNull;
+    if (turn == null) return happening;
+    final provider = turn.provider.trim();
+    if (provider.isEmpty) return happening;
+    return FactoryOverviewNow(
+      kind: happening.kind,
+      title:
+          '${role == RouteRole.reviewer ? 'Reviewing' : 'Building'} on '
+          '$provider',
+      detail: happening.detail,
+      since: happening.since,
+    );
+  }
+
+  /// Who builds and who reviews, with the default or the choice and its
+  /// reason, and *Change* while a route can still change.
+  List<Widget> _whoDoesTheWork(BuildContext context, WorkItemView item) {
+    final e = Ember.of(context);
+    const fixed = {'draft', 'stopping', 'stopped', 'closed', 'discarded'};
+    final canChange =
+        widget.onChangeModel != null &&
+        !fixed.contains(item.state) &&
+        item.revision > 0 &&
+        !item.routeChangeBlocked;
+    return [
+      const Label('Who does the work'),
+      const SizedBox(height: Space.s8),
+      Box.flush(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (i, turn) in item.turns.indexed) ...[
+              if (i > 0) const Hairline(),
+              _turnRow(context, e, turn, canChange),
+            ],
+          ],
+        ),
+      ),
+    ];
+  }
+
+  Widget _turnRow(
+    BuildContext context,
+    Ember e,
+    WorkItemTurn turn,
+    bool canChange,
+  ) {
+    final roleName =
+        turn.role == RouteRole.reviewer ||
+            turn.role == RouteRole.followUpReviewer
+        ? 'Reviews'
+        : 'Builds';
+    final change = canChange
+        ? Btn(
+            'Change',
+            semanticLabel:
+                'Change who ${roleName == 'Builds' ? 'builds' : 'reviews'}',
+            onTap: () => widget.onChangeModel!(turn.role, turn.follows),
+          )
+        : null;
+    final words = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(roleName, style: e.small.tint(e.muted)),
+        const SizedBox(height: Space.s2),
+        Text(turn.value, style: e.strong),
+        if (turn.reason.isNotEmpty) ...[
+          const SizedBox(height: Space.s2),
+          Text(turn.reason, style: e.small.tint(e.muted)),
+        ],
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.s16,
+        vertical: Space.s12,
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < Layout.narrow) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                words,
+                if (change != null) ...[
+                  const SizedBox(height: Space.s8),
+                  change,
+                ],
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: words),
+              if (change != null) ...[const SizedBox(width: Space.s12), change],
+            ],
+          );
+        },
+      ),
+    );
+  }
 
   /// The facts beside the daemon's overview: priority's row is the column's
   /// own, and the rounds and start are the header's and the Rounds section's.
   List<Property> _overviewProperties(BuildContext context, WorkItemView item) {
     final checks = checksFactOf(item.checks);
     final pull = widget.pulls.firstOrNull;
-    final model = _modelOf(item);
     final usage = widget.usage;
     return [
       if (pull != null)
@@ -1644,7 +1772,6 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         ),
       if (item.checks.isNotEmpty)
         Property('Checks', checks.words, tone: checks.tone),
-      ..._turnProperties(item, model),
       if (item.branch.isNotEmpty) Property('Branch', item.branch, mono: true),
       if (usage != null &&
           (usage.kind == FactoryUsageKind.ready ||

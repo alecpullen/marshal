@@ -1,3 +1,5 @@
+// ignore_for_file: prefer_initializing_formals
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -10,13 +12,17 @@ import 'package:marshal_app/src/model/attention.dart' show AskScope, AskSource;
 import 'package:marshal_app/src/model/composer_model.dart';
 import 'package:marshal_app/src/model/fleet_store.dart';
 import 'package:marshal_app/src/model/inbox_model.dart' as inbox;
+import 'package:marshal_app/src/model/marshal_watch_model.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/talk_desk.dart';
 import 'package:marshal_app/src/model/talk_permission.dart';
+import 'package:marshal_app/src/model/thread_ref.dart';
 import 'package:marshal_app/src/model/thread_view_state.dart';
 import 'package:marshal_app/src/model/threads_model.dart';
-import 'package:marshal_app/src/ui/kit/kit.dart';
+import 'package:marshal_app/src/model/watch_box_model.dart';
+import 'package:marshal_app/src/ui/inbox/answerable_ask.dart' show AnswerAsk;
+import 'package:marshal_app/src/ui/kit/kit.dart' hide ThreadKind;
 import 'package:marshal_app/src/ui/marshal/talk_list.dart';
 import 'package:marshal_app/src/ui/marshal/talk_page.dart';
 
@@ -110,9 +116,198 @@ class TalkFixtureStore extends FleetStore {
   ];
 }
 
+/// A fleet of two live hosts, for the list's answers across hosts.
+class TalkTwoHostStore extends TalkFixtureStore {
+  @override
+  List<HostView> get hosts => [
+    HostView(
+      name: 'local',
+      kind: HostKind.local,
+      reach: HostReach.live,
+      lastContact: talkNow,
+    ),
+    HostView(
+      name: 'other',
+      kind: HostKind.local,
+      reach: HostReach.live,
+      lastContact: talkNow,
+    ),
+  ];
+}
+
+/// A list of threads on any host, as the answer tests draw them.
+class TalkAnswerThreads extends ThreadsModel {
+  TalkAnswerThreads(this.rows)
+    : super(
+        changes: ChangeNotifier(),
+        hosts: () => const [],
+        version: (_) => 0,
+        clientFor: talkClient,
+      );
+
+  final List<TalkEntry> rows;
+
+  @override
+  List<TalkEntry> get entries => rows;
+
+  @override
+  bool get loading => false;
+
+  @override
+  Map<String, String> get failures => const {};
+}
+
+/// A desk whose resend is recorded, or refused in words.
+class TalkAnswerDesk extends TalkDesk {
+  TalkAnswerDesk({
+    required List<TalkEntry> rows,
+    this.resendWords,
+    FleetStore? store,
+  }) : super(
+         store: store ?? TalkFixtureStore(),
+         clientFor: talkClient,
+         threads: TalkAnswerThreads(rows),
+       );
+
+  /// The refusal a resend throws, or null for a resend that is taken.
+  final String? resendWords;
+  int resends = 0;
+
+  @override
+  Future<void> resend(String host, String threadId) async {
+    resends++;
+    if (resendWords case final words?) throw TalkRefusal(words);
+  }
+}
+
+/// A thread waiting on one question, its line the question itself.
+Thread talkAskingThread({
+  String id = 't-1',
+  String title = 'Sign-in after a password change',
+  String line = 'Should other devices be signed out too?',
+  String session = 's-1',
+  Duration age = const Duration(minutes: 6),
+}) => talkThread(
+  id,
+  title,
+  ThreadState.threadAsking,
+  line,
+  age: age,
+  session: session,
+);
+
+/// A thread whose last message failed, with its words kept for Send again.
+Thread talkListFailedThread({
+  String id = 't-2',
+  String title = 'Tidy the card names',
+  String line = 'Your last message was not sent',
+  String text = 'Use the names from the printed set.',
+  Duration age = const Duration(minutes: 20),
+}) => Thread(
+  id: id,
+  title: title,
+  projectIDs: const ['p-marshal'],
+  state: ThreadState.threadFailed,
+  line: line,
+  unsent: ThreadUnsent(text: text, attachments: 0),
+  sessionID: 's-$id',
+  revision: 1,
+  createdAt: talkNow.subtract(age).toIso8601String(),
+  activeAt: talkNow.subtract(age).toIso8601String(),
+);
+
+/// A thread whose plans wait on their card in the thread.
+Thread talkListPlansThread({
+  String id = 't-3',
+  String title = 'Daily summary by email',
+  String line = '2 plans ready for you',
+  String session = 's-3',
+  Duration age = const Duration(hours: 1),
+}) => talkThread(
+  id,
+  title,
+  ThreadState.threadPlansReady,
+  line,
+  age: age,
+  session: session,
+);
+
+/// The threads the answer screens draw, one of each need.
+List<Thread> talkAnswerThreads() => [
+  talkAskingThread(),
+  talkListFailedThread(),
+  talkListPlansThread(),
+  talkThread(
+    't-4',
+    'Export keeps the filters',
+    ThreadState.threadWorking,
+    'Reading how exports are built',
+    age: const Duration(minutes: 2),
+  ),
+  talkThread(
+    't-5',
+    'Price history chart',
+    ThreadState.threadIdle,
+    '3 merged',
+    age: const Duration(days: 1),
+  ),
+];
+
+/// One question that a thread's row answers: yes or no in the ask's own
+/// words, or an answer typed into the row.
+inbox.Ask talkListQuestionAsk({
+  String host = 'local',
+  String id = 'q-1',
+  String session = 's-1',
+  String question = 'Should other devices be signed out too?',
+  List<String> options = const [
+    'Yes, all of them',
+    'Only when the person asks for it',
+  ],
+  bool multi = false,
+  inbox.AskState state = inbox.AskState.waiting,
+  String? error,
+  String title = 'Sign-in after a password change',
+}) => inbox.Ask(
+  host: host,
+  id: id,
+  sessionId: session,
+  kind: inbox.AskKind.question,
+  thread: ThreadRef(
+    host: host,
+    id: session,
+    project: '',
+    title: title,
+    kind: ThreadKind.session,
+    status: ThreadStatus.needsYou,
+    headline: question,
+    lastActive: talkNow,
+    talkId: 't-1',
+  ),
+  title: question,
+  body: '',
+  actions: [
+    for (final option in options) inbox.AskAction(option),
+    const inbox.AskAction('Reply', kind: inbox.AskActionKind.reply),
+  ],
+  questions: [
+    inbox.AskQuestion(
+      text: question,
+      multi: multi,
+      options: [for (final option in options) inbox.AskOption(option)],
+    ),
+  ],
+  since: talkNow.subtract(const Duration(minutes: 1)),
+  source: AskSource.fleet,
+  project: '',
+  scope: AskScope.everyone,
+  state: state,
+  error: error,
+);
+
 /// A list that is already what a state draws.
 class _FixtureThreads extends ThreadsModel {
-  _FixtureThreads(this.state, this.threads)
+  _FixtureThreads(this.state, this.threads, {this.ask})
     : super(
         changes: ChangeNotifier(),
         hosts: () => const [],
@@ -122,6 +317,12 @@ class _FixtureThreads extends ThreadsModel {
 
   final StateKind? state;
   final List<Thread> threads;
+
+  /// What Factory watch waits for on this host, or null.
+  final WatchAsk? ask;
+
+  @override
+  WatchAsk? watchAsk(String host) => host == 'local' ? ask : null;
 
   @override
   List<TalkEntry> get entries => switch (state) {
@@ -411,11 +612,287 @@ class TalkTransport implements Transport {
 
 BridgeClient talkClient(String host) => BridgeClient(TalkTransport());
 
+/// The one Marshal conversation's task on the fixture host.
+MarshalHome talkWatchHome({String session = 'coord-watch'}) => MarshalHome(
+  task: CoordinatorTask(
+    id: 'primary',
+    sessionID: session,
+    title: 'Marshal',
+    status: CoordinatorTaskStatus.coordinatorTaskOpen,
+    revision: 1,
+    projects: const [],
+    createdAt: talkNow
+        .subtract(const Duration(days: 1))
+        .toUtc()
+        .toIso8601String(),
+    updatedAt: talkNow
+        .subtract(const Duration(minutes: 1))
+        .toUtc()
+        .toIso8601String(),
+  ),
+  agent: CoordinatorAgentState.coordinatorAgentRunning,
+);
+
+MarshalUpdate talkUpdate(String id, Duration age, String text) => MarshalUpdate(
+  id: id,
+  at: talkNow.subtract(age).toUtc().toIso8601String(),
+  cause: 'changes',
+  text: text,
+);
+
+WatchUpdateLine talkUpdateLine(Duration age, String text) =>
+    (at: talkNow.subtract(age), text: text);
+
+MarshalDecision talkDecision({
+  String id = 'd-1',
+  String question = 'Which of two items should go first?',
+  String why =
+      'Both change the same page, so the one that goes first sets the layout '
+      'the other follows.',
+  List<MarshalDecisionOption>? options,
+}) => MarshalDecision(
+  id: id,
+  question: question,
+  why: why,
+  recommended: 'search',
+  options:
+      options ??
+      const [
+        MarshalDecisionOption(
+          id: 'search',
+          label: 'Search filters first',
+          reply: 'Do the search filters first.',
+        ),
+        MarshalDecisionOption(
+          id: 'order',
+          label: 'Order page first',
+          reply: 'Do the order page first.',
+        ),
+      ],
+  basis: const [],
+  status: MarshalDecisionStatus.marshalDecisionOpen,
+  createdAt: talkNow
+      .subtract(const Duration(minutes: 4))
+      .toUtc()
+      .toIso8601String(),
+);
+
+/// One open question as the box draws it.
+MarshalDecisionView talkQuestion({
+  String id = 'd-1',
+  String question = 'Which of two items should go first?',
+  String why =
+      'Both change the same page, so the one that goes first sets the layout '
+      'the other follows.',
+  List<MarshalOptionView>? options,
+  String? sending,
+  String? refusal,
+  String? blocked,
+}) => MarshalDecisionView(
+  id: id,
+  question: question,
+  why: why,
+  options:
+      options ??
+      const [
+        MarshalOptionView(
+          id: 'search',
+          label: 'Search filters first',
+          recommended: true,
+        ),
+        MarshalOptionView(id: 'order', label: 'Order page first'),
+      ],
+  createdAt: talkNow.subtract(const Duration(minutes: 4)),
+  sending: sending,
+  refusal: refusal,
+  blocked: blocked,
+);
+
+final talkWatchUpdates = [
+  talkUpdateLine(
+    const Duration(minutes: 4),
+    'Search filters passed its review and is ready to merge.',
+  ),
+  talkUpdateLine(
+    const Duration(minutes: 14),
+    'Restarted a check that lost its connection. It passed.',
+  ),
+  talkUpdateLine(
+    const Duration(minutes: 24),
+    'Order page went back to its builder with two findings.',
+  ),
+];
+
+MarshalWatch talkWatch({
+  List<MarshalDecision>? decisions,
+  List<MarshalUpdate>? updates,
+  MarshalReply? reply,
+  bool paused = false,
+}) => MarshalWatch(
+  commitments: const [],
+  decisions: decisions ?? const [],
+  actions: const [],
+  watching: MarshalWatching(
+    paused: paused,
+    lastCheckAt: talkNow
+        .subtract(const Duration(minutes: 2))
+        .toUtc()
+        .toIso8601String(),
+    quietChecks: 0,
+    held: 0,
+    updates: updates ?? const [],
+    reply: reply,
+  ),
+);
+
+/// A watch model over the fixture host.
+MarshalWatchModel talkWatchModel({
+  MarshalWatch? watch,
+  MarshalHome? home,
+  Object? homeFailure,
+  Object? watchFailure,
+  MarshalCounts counts = (items: 13, running: 5, stopped: 0, queued: 8),
+}) => MarshalWatchModel.seeded(
+  host: 'local',
+  now: () => talkNow,
+  home: home ?? talkWatchHome(),
+  watch: watch ?? talkWatch(),
+  homeFailure: homeFailure,
+  watchFailure: watchFailure,
+  counts: counts,
+);
+
+/// A watch box fixture whose state a test can set and whose presses it
+/// records.
+class TalkWatchBox extends WatchBoxModel {
+  TalkWatchBox({
+    MarshalWatchModel? watch,
+    bool open = false,
+    MarshalDecisionView? question,
+    List<WatchUpdateLine>? updates,
+    String? sent,
+    String? reply,
+    bool sending = false,
+    String? failure,
+    String draft = '',
+  }) : _open = open,
+       _question = question,
+       _updates = updates ?? const [],
+       _sent = sent,
+       _reply = reply,
+       _sending = sending,
+       _failure = failure,
+       super(
+         watch: watch ?? talkWatchModel(),
+         prompt: (_, _) async {},
+         steer: (_, _) async {},
+       ) {
+    this.draft = draft;
+  }
+
+  bool _open;
+  MarshalDecisionView? _question;
+  final List<WatchUpdateLine> _updates;
+  String? _sent;
+  String? _reply;
+  bool _sending;
+  String? _failure;
+
+  /// The option ids answered, in order.
+  final answers = <String>[];
+
+  /// How many times a send was started.
+  int sends = 0;
+
+  @override
+  bool get open => _open;
+
+  @override
+  void toggle() {
+    _open = !_open;
+    notifyListeners();
+  }
+
+  @override
+  MarshalDecisionView? get question => _question;
+
+  @override
+  List<WatchUpdateLine> get updates => _updates;
+
+  @override
+  String? get sent => _sent;
+
+  @override
+  String? get reply => _reply;
+
+  @override
+  bool get sending => _sending;
+
+  @override
+  String? get failure => _failure;
+
+  @override
+  Future<void> answer(String optionId) async {
+    answers.add(optionId);
+  }
+
+  @override
+  Future<void> send() async {
+    sends++;
+  }
+
+  void setQuestion(MarshalDecisionView? question) {
+    _question = question;
+    notifyListeners();
+  }
+
+  void setSending(bool sending) {
+    _sending = sending;
+    notifyListeners();
+  }
+
+  void setFailure(String? failure) {
+    _failure = failure;
+    notifyListeners();
+  }
+
+  void setSent(String? sent, {String? reply}) {
+    _sent = sent;
+    _reply = reply;
+    notifyListeners();
+  }
+}
+
 TalkDesk talkDesk({StateKind? state, List<Thread>? threads}) => TalkDesk(
   store: TalkFixtureStore(),
   clientFor: talkClient,
   threads: _FixtureThreads(state, threads ?? talkThreads),
 );
+
+/// A desk whose Factory watch box is [box], for the list's watch fixtures.
+class TalkWatchDesk extends TalkDesk {
+  TalkWatchDesk({
+    required WatchBoxModel box,
+    StateKind? state,
+    List<Thread>? threads,
+    WatchAsk? ask,
+    Map<String, String>? preferences,
+  }) : _box = box,
+       super(
+         store: TalkFixtureStore(),
+         clientFor: talkClient,
+         threads: _FixtureThreads(state, threads ?? talkThreads, ask: ask),
+         readPreference: preferences == null ? null : (key) => preferences[key],
+         writePreference: preferences == null
+             ? null
+             : (key, value) => preferences[key] = value,
+       );
+
+  final WatchBoxModel _box;
+
+  @override
+  WatchBoxModel watchBox(String host) => _box;
+}
 
 /// A desk whose thread pages open a seeded transcript, for the shell's own
 /// Marshal screen fixtures.
@@ -426,16 +903,67 @@ TalkDesk talkFixtureDesk({StateKind? state}) => TalkFixtureDesk(
 );
 
 /// The list beside a thread not started.
-Widget talkListScreen({StateKind? state}) {
-  final desk = talkDesk(state: state);
+Widget talkListScreen({
+  StateKind? state,
+  bool watchOpen = false,
+  bool answered = false,
+  WatchAsk? ask,
+  List<WatchUpdateLine>? updates,
+  String draft = '',
+  List<Thread>? threads,
+  List<inbox.Ask> asks = const [],
+  AnswerAsk? onAnswer,
+  String? initialOpen,
+}) {
+  final box = TalkWatchBox(
+    watch: talkWatchModel(
+      watch: talkWatch(
+        decisions: answered ? const [] : [talkDecision()],
+        updates: [
+          talkUpdate(
+            'u-1',
+            const Duration(minutes: 4),
+            'Search filters passed its review and is ready to merge.',
+          ),
+          talkUpdate(
+            'u-2',
+            const Duration(minutes: 14),
+            'Restarted a check that lost its connection. It passed.',
+          ),
+          talkUpdate(
+            'u-3',
+            const Duration(minutes: 24),
+            'Order page went back to its builder with two findings.',
+          ),
+        ],
+      ),
+    ),
+    open: watchOpen,
+    question: answered ? null : talkQuestion(),
+    updates: updates ?? talkWatchUpdates,
+    sent: answered ? 'Search filters first' : null,
+    reply: answered
+        ? "Understood. I'll do that and tell you when it is done."
+        : null,
+    draft: draft,
+  );
+  final desk = TalkWatchDesk(
+    box: box,
+    state: state,
+    ask: ask,
+    threads: threads,
+  );
   return SplitFrame(
     list: TalkList(
       desk: desk,
       place: state == null ? const Place.talk() : const Place.marshal(),
       now: talkNow,
       watchHost: 'local',
-      watchedItems: 3,
+      watchedItems: 13,
       state: state,
+      asks: asks,
+      onAnswer: onAnswer,
+      initialOpen: initialOpen,
       onOpen: (_) {},
     ),
     page: const SizedBox.shrink(),

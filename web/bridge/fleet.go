@@ -646,11 +646,11 @@ func (f *Fleet) SetFactoryController(c *FactoryController) {
 			return f.planUsage.list(f.now())
 		},
 		refresh: f.RefreshPlanUsage,
-		day: func(provider string) (contract.ProviderDay, bool) {
+		day: func(provider, model string) (contract.ProviderDay, bool) {
 			if f.planDays == nil {
 				return contract.ProviderDay{}, false
 			}
-			return f.planDays.day(provider, f.now())
+			return f.planDays.day(provider, model, f.now())
 		},
 	})
 	// The requests now in flight on a capped profile are read from the shared

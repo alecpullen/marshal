@@ -25,6 +25,7 @@ class DefaultsTab extends StatelessWidget {
     this.now,
     this.observedChecks = const <ObservedCheck>[],
     this.access,
+    this.onRemove,
   });
 
   final ProjectModel model;
@@ -33,6 +34,10 @@ class DefaultsTab extends StatelessWidget {
   /// project's stored default for it. Null leaves the section out rather than
   /// drawing controls whose read could only fail.
   final MarshalAccessModel? access;
+
+  /// Removes this project from the Studio, from the last section of the tab.
+  /// Null draws the button disabled, saying removing is not available here.
+  final VoidCallback? onRemove;
 
   /// The tab's data state, when it is not ready (§7).
   final StateKind? state;
@@ -392,7 +397,56 @@ class DefaultsTab extends StatelessWidget {
               ),
             ),
         ]),
+        const SizedBox(height: Space.s20),
+        const Label('This project'),
+        const SizedBox(height: Space.s8),
+        _removeProjectRow(context),
       ],
+    );
+  }
+
+  /// The last section of the tab: removing this project from the Studio,
+  /// keeping its folder and files. On a narrow screen the button goes under
+  /// the words.
+  Widget _removeProjectRow(BuildContext context) {
+    final e = Ember.of(context);
+    final narrow = MediaQuery.sizeOf(context).width < Layout.narrow;
+    final words = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Remove from Studio', style: e.bodyStrong),
+        const SizedBox(height: Space.s4),
+        Text(
+          'Takes it off every page, for everyone. The folder and its files '
+          'stay on this computer.',
+          style: e.small.tint(e.muted),
+        ),
+      ],
+    );
+    final button = Btn(
+      'Remove…',
+      onTap: onRemove,
+      reason: onRemove == null
+          ? 'Removing a project is not available here'
+          : null,
+    );
+    return Box(
+      child: narrow
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                words,
+                const SizedBox(height: Space.s12),
+                button,
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(child: words),
+                const SizedBox(width: Space.s12),
+                button,
+              ],
+            ),
     );
   }
 

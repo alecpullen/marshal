@@ -538,7 +538,7 @@ func (h *agentHost) projectNote(ctx context.Context, params json.RawMessage) (an
 // is in the data directory the child was started with, so the answer is the
 // engine's own decision for this checkout and no caller can redirect it.
 func (h *agentHost) projectTrust(ctx context.Context, params json.RawMessage) (any, error) {
-	return service.ProjectTrustAt(h.projectRoot, h.dataDir)
+	return app.ProjectHookTrustAt(h.projectRoot, h.dataDir)
 }
 
 // projectTrustAccept answers project/trust_accept: the owner's permanent trust
@@ -554,7 +554,7 @@ func (h *agentHost) projectTrustAccept(ctx context.Context, params json.RawMessa
 	if err := decodeParams(params, &p, acpwire.MethodProjectTrustAccept); err != nil {
 		return nil, invalidParamsError("%v", err)
 	}
-	result, err := service.AcceptProjectTrustAt(h.projectRoot, h.dataDir, p.Fingerprint, trust.Decision(p.Decision))
+	result, err := app.AcceptProjectHookTrustAt(h.projectRoot, h.dataDir, p.Fingerprint, trust.Decision(p.Decision), p.HookSelections)
 	if err != nil {
 		return nil, err
 	}
@@ -784,7 +784,7 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 		// owner action that settles it (plan 6 task 1).
 		if h.projectRoot != "" {
 			srv.Handle(acpwire.MethodProjectTrust, h.projectTrust)
-			srv.Handle(acpwire.MethodProjectTrustAccept, h.projectTrustAccept)
+			srv.Handle(acpwire.MethodProjectTrustAccept, settingsFailureOf(h.projectTrustAccept))
 			// Only a project child has a project root, so only it serves
 			// project Recall over its own stored history (ML-08).
 			srv.Handle(acpwire.MethodProjectRecall, h.projectRecall)
@@ -916,6 +916,7 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	})
 	registerTranscript(srv, turns, sheets, manager.Service)
 	registerRecall(srv, manager.Service)
+	registerHooks(srv, manager.Service)
 	registerRequests(srv, requests)
 
 	// The settings manager serves the user's and the session's config, the
@@ -1178,6 +1179,10 @@ func (h *agentHost) registerHandlers(srv *Server, alive *atomic.Bool, notify Not
 	// daemon_draining rather than reaching a handler that starts a run (durable
 	// restart, plan 2 task 2).
 	h.fenceDrainMethod(srv, acpwire.MethodCommand)
+	// session/hooks can retry a blocked completion, which starts agent work
+	// of its own once the release gate admits execution: fence it by name too
+	// so a retry submitted after a drain cannot start outside the gate.
+	h.fenceDrainMethod(srv, acpwire.MethodHooks)
 
 	// Follow-ups doc item #5: this used to overwrite the manager's
 	// single canceller on every connection, so a turn that outlived a

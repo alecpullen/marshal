@@ -75,7 +75,7 @@ void main() {
   final nameBrightness = brightnesses.length > 1;
 
   final shots = <(String, String, int, Brightness, Widget Function())>[
-    for (final screen in screens)
+    for (final screen in [...screens, ...views])
       if (filter.isEmpty || filter.any(screen.name.toLowerCase().contains))
         for (final entry in screen.cases.entries)
           if (_wantsCase(entry.key, caseWords))

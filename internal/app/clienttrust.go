@@ -50,7 +50,7 @@ func (rt *Runtime) applyClientTrust(ctx context.Context, decision trust.Decision
 	if decision == trust.DecisionTrustPermanent {
 		abs := trust.Canonicalize(rt.WorkingDir)
 		hash, _ := trust.ConfigHashFor(rt.WorkingDir)
-		if err := trust.NewStore(config.DataDir(rt.HomeDir)).SetTrust(abs, true, hash); err != nil {
+		if err := trust.NewStore(rt.hookDataDir()).SetTrust(abs, true, hash); err != nil {
 			return rt.trustNotApplied(fmt.Errorf("record the trust: %w", err))
 		}
 	}
@@ -72,7 +72,7 @@ func (rt *Runtime) applyClientTrust(ctx context.Context, decision trust.Decision
 // returned rather than reported as "untrusted": the caller shows it as
 // unavailable, which is the truth.
 func (rt *Runtime) projectTrustStatus(ctx context.Context) (acpwire.TrustStatus, error) {
-	store := trust.NewStore(config.DataDir(rt.HomeDir))
+	store := trust.NewStore(rt.hookDataDir())
 	status, err := trust.StatusFor(store, rt.WorkingDir)
 	if err != nil {
 		return acpwire.TrustStatus{}, err
@@ -89,42 +89,7 @@ func (rt *Runtime) projectTrustStatus(ctx context.Context) (acpwire.TrustStatus,
 // records nothing and comes back with Changed and the new status, so the
 // client opens the new review instead of claiming a trust that does not hold.
 func (rt *Runtime) acceptProjectTrust(ctx context.Context, reviewed string, decision trust.Decision) (acpwire.TrustAcceptResult, error) {
-	switch decision {
-	case trust.DecisionTrustPermanent, trust.DecisionDontTrust:
-	default:
-		// A session trust belongs to the client's own conversation. Applying
-		// one here would extend a temporary answer past the session it was
-		// given for.
-		return acpwire.TrustAcceptResult{}, errNotATrust
-	}
-	if err := ctx.Err(); err != nil {
-		return acpwire.TrustAcceptResult{}, err
-	}
-
-	store := trust.NewStore(config.DataDir(rt.HomeDir))
-	if decision == trust.DecisionDontTrust {
-		// A decline records nothing: the project stays as it was, and the
-		// answer is what a later review would show.
-		status, err := rt.projectTrustStatus(ctx)
-		return acpwire.TrustAcceptResult{Status: status}, err
-	}
-
-	after, err := trust.Accept(store, rt.WorkingDir, reviewed)
-	result := acpwire.TrustAcceptResult{Status: trustStatusWire(after)}
-	switch {
-	case errors.Is(err, trust.ErrReviewChanged):
-		// The project moved under the review. Nothing was recorded; the
-		// caller shows the new revision.
-		result.Changed = true
-		return result, nil
-	case err != nil:
-		return result, rt.trustNotApplied(err)
-	}
-
-	if err := rt.putTrustInForce(ctx); err != nil {
-		return result, err
-	}
-	return result, nil
+	return rt.acceptProjectTrustWithHooks(ctx, reviewed, decision, nil)
 }
 
 // putTrustInForce loads the newly trusted layers and applies them to the

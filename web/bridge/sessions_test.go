@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -1640,5 +1641,64 @@ func TestInspectSessionResolution(t *testing.T) {
 	}
 	if children := f.projectChildSnapshot(); len(children) != 1 {
 		t.Fatalf("the fleet holds %d project children, want only %s", len(children), root)
+	}
+}
+
+// TestSessionsOfARemovedProjectAreNotListed: a removed root's sessions leave
+// the index, while rootOfSession still finds a session of a removed root
+// whose child is running (remove-project R6).
+func TestSessionsOfARemovedProjectAreNotListed(t *testing.T) {
+	removedRoot, keptRoot := t.TempDir(), t.TempDir()
+	f, fakeFor, _ := controlFleet(t, func(cwd string) (any, *rpcError) {
+		switch filepath.Clean(cwd) {
+		case filepath.Clean(removedRoot):
+			return listing(map[string]any{"sessionId": "gone-1", "title": "gone",
+				"updatedAt": "2025-12-01T00:00:00Z"}), nil
+		case filepath.Clean(keptRoot):
+			return listing(map[string]any{"sessionId": "kept-1", "title": "kept",
+				"updatedAt": "2025-12-01T00:00:00Z"}), nil
+		}
+		return listing(), nil
+	})
+	ctx := ctlContext(t)
+	for _, root := range []string{removedRoot, keptRoot} {
+		if err := f.ws.AddProject(root); err != nil {
+			t.Fatalf("AddProject(%s): %v", root, err)
+		}
+	}
+	if err := f.ws.RemoveProject(removedRoot); err != nil {
+		t.Fatalf("RemoveProject: %v", err)
+	}
+
+	index := f.SessionIndex(ctx, "")
+	roots := map[string]bool{}
+	for _, p := range index.Projects {
+		roots[filepath.Clean(p.Root)] = true
+		for _, s := range p.Sessions {
+			if s.SessionID == "gone-1" {
+				t.Fatalf("a removed project's session was listed under %s", p.Root)
+			}
+		}
+	}
+	if roots[filepath.Clean(removedRoot)] {
+		t.Fatalf("the index lists the removed root %s", removedRoot)
+	}
+	if !roots[filepath.Clean(keptRoot)] {
+		t.Fatalf("the index does not list the kept root %s", keptRoot)
+	}
+
+	// A removed root whose child is still running is searched, so a terminal
+	// attached before the removal keeps resolving its session.
+	pc, err := f.projectChildFor(ctx, removedRoot)
+	if err != nil {
+		t.Fatalf("projectChildFor: %v", err)
+	}
+	_ = fakeFor(pc.root)
+	id, err := f.rootOfSession(ctx, "gone-1")
+	if err != nil {
+		t.Fatalf("rootOfSession for a removed root's live session: %v", err)
+	}
+	if filepath.Clean(id) != filepath.Clean(removedRoot) {
+		t.Fatalf("rootOfSession = %s, want %s", id, removedRoot)
 	}
 }

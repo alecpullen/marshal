@@ -53,18 +53,19 @@ func (c *FactoryController) poolChoices() []FactoryPoolChoice {
 // FactoryPool* states); the row a turn would take is marked Next. Rows keep the
 // order the person set; shared names the group a row shares its work with, and
 // left is what today's share has left there.
-func poolChoiceRows(routes []FactoryProviderPoolRoute, settings FactoryHostSettings, tier string, order []string, capacity map[string]factoryPoolCapacity, inPlan map[string]bool, found bool, chosen FactoryProviderPoolRoute, now time.Time, shared map[string]string, room func(string) factoryProviderRoom) []FactoryPoolChoiceRow {
+func poolChoiceRows(routes []FactoryProviderPoolRoute, settings FactoryHostSettings, tier string, order []string, capacity map[string]factoryPoolCapacity, inPlan map[string]bool, found bool, chosen FactoryProviderPoolRoute, now time.Time, shared map[string]string, room func(string, string) factoryProviderRoom) []FactoryPoolChoiceRow {
 	rows := routesInChoiceOrder(routes, settings, tier, order)
 	canonical := factoryPriorityTier(tier)
 	spilling := canonical == contract.FactoryPriorityNormal || canonical == contract.FactoryPriorityLow
 	out := make([]FactoryPoolChoiceRow, 0, len(rows))
 	for _, route := range rows {
 		profile := factoryPoolRouteProfile(route)
-		c := capacity[profile]
+		model := factoryPoolRouteModel(route)
+		c := capacity[factoryPoolRouteCapacityKey(route)]
 		unlimited := factoryPoolUnlimited(route, settings.ProviderBudgets)
 		row := FactoryPoolChoiceRow{Model: route.Model, State: contract.FactoryPoolOpen, Shared: shared[strings.TrimSpace(route.Model)]}
 		if !unlimited && room != nil {
-			if r := room(profile); r.Known {
+			if r := room(profile, model); r.Known {
 				left := r.Left
 				row.Left = &left
 			}

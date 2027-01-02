@@ -10,7 +10,10 @@ import 'backlog_picks.dart';
 import 'agent_accounts_model.dart' show readSendingLimit;
 import 'composer_model.dart';
 import 'fleet_store.dart' show FleetStore;
+import 'marshal_return.dart';
+import 'marshal_watch_model.dart';
 import 'nav_model.dart' show projectName;
+import 'watch_box_model.dart';
 import 'request_id.dart';
 import 'session_access_model.dart';
 import 'stack_store.dart';
@@ -48,12 +51,22 @@ class TalkDesk extends ChangeNotifier {
   final void Function(String key, String value)? writePreference;
   final ThreadsModel threads;
 
+  /// What the Marshal page opens on (marshal-page P1 to P4).
+  late final MarshalReturn returning = MarshalReturn(
+    threads: threads,
+    now: () => store.now,
+    read: readPreference,
+    write: writePreference,
+  );
+
   /// Told the thread the first message made.
   void Function(String host, Thread thread)? onStarted;
 
   final _watches = <String, MarshalWatch>{};
   final _earlier = <String, List<CoordinatorTask>>{};
   final _watchAsked = <String, int>{};
+  final _watchBoxes = <String, WatchBoxModel>{};
+  final _boxWatches = <String, MarshalWatchModel>{};
 
   final _papers = <String, ThreadPaper>{};
   final _presses = <String, ThreadPress>{};
@@ -94,6 +107,32 @@ class TalkDesk extends ChangeNotifier {
   MarshalWatch? watch(String host) {
     _readWatch(host);
     return _watches[host];
+  }
+
+  /// The Factory watch box of [host], one for each host, disposed with the
+  /// desk. Its watch is read once here and again whenever the host says it
+  /// changed.
+  WatchBoxModel watchBox(String host) {
+    final existing = _watchBoxes[host];
+    if (existing != null) return existing;
+    final client = _clientFor(host);
+    final watch = MarshalWatchModel(
+      host: host,
+      routes: MarshalWatchRoutes.forClient(client),
+      fleet: store,
+      read: readPreference,
+      save: writePreference,
+      now: () => store.now,
+    );
+    _boxWatches[host] = watch;
+    unawaited(watch.refresh());
+    return _watchBoxes[host] = WatchBoxModel(
+      watch: watch,
+      prompt: client.prompt,
+      steer: client.steer,
+      read: readPreference,
+      write: writePreference,
+    );
   }
 
   /// The read-only conversations [host] held before threads.
@@ -504,6 +543,12 @@ class TalkDesk extends ChangeNotifier {
     }
     for (final press in _presses.values) {
       press.dispose();
+    }
+    for (final box in _watchBoxes.values) {
+      box.dispose();
+    }
+    for (final watch in _boxWatches.values) {
+      watch.dispose();
     }
     startPermission.dispose();
     for (final permission in _permissions.values) {

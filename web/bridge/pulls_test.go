@@ -164,6 +164,12 @@ type pullForge struct {
 	// checksStatus, when set, is the status the check-runs endpoint answers
 	// with instead of the checks: a read that failed.
 	checksStatus int
+	// prSize is the size a single pull request read reports, keyed by number;
+	// a number absent reads as 0 and 0.
+	prSize map[int][2]int
+	// prStatus, when set, is the status a single pull request read answers
+	// with instead of the pull request: a read that failed.
+	prStatus int
 }
 
 func newPullForge(t *testing.T) *pullForge {
@@ -176,6 +182,16 @@ func newPullForge(t *testing.T) *pullForge {
 		switch {
 		case r.URL.Path == "/repos/you/r/pulls":
 			_ = json.NewEncoder(w).Encode(pf.open)
+		case strings.HasPrefix(r.URL.Path, "/repos/you/r/pulls/"):
+			if pf.prStatus != 0 {
+				w.WriteHeader(pf.prStatus)
+				return
+			}
+			n, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/repos/you/r/pulls/"))
+			size := pf.prSize[n]
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": n, "additions": size[0], "deletions": size[1],
+			})
 		case strings.HasPrefix(r.URL.Path, "/repos/you/r/commits/") && strings.HasSuffix(r.URL.Path, "/check-runs"):
 			if pf.checksStatus != 0 {
 				w.WriteHeader(pf.checksStatus)
@@ -198,6 +214,36 @@ func (pf *pullForge) failChecks(status int) {
 	pf.mu.Lock()
 	defer pf.mu.Unlock()
 	pf.checksStatus = status
+}
+
+// setSize is the size a single pull request read reports.
+func (pf *pullForge) setSize(number, additions, deletions int) {
+	pf.mu.Lock()
+	defer pf.mu.Unlock()
+	if pf.prSize == nil {
+		pf.prSize = map[int][2]int{}
+	}
+	pf.prSize[number] = [2]int{additions, deletions}
+}
+
+// failPR makes single pull request reads answer with status; zero clears it.
+func (pf *pullForge) failPR(status int) {
+	pf.mu.Lock()
+	defer pf.mu.Unlock()
+	pf.prStatus = status
+}
+
+// pullReads is how many single pull request reads the forge served.
+func (pf *pullForge) pullReads() int {
+	pf.mu.Lock()
+	defer pf.mu.Unlock()
+	n := 0
+	for _, p := range pf.requests {
+		if strings.HasPrefix(p, "/repos/you/r/pulls/") {
+			n++
+		}
+	}
+	return n
 }
 
 // setOpen is the open pull request list the forge answers with.
@@ -741,5 +787,144 @@ func TestPollerStartBeforeTheControllerKeepsTheFactoryBackfill(t *testing.T) {
 	}
 	if rec.Origin != contract.PullOriginFactory || rec.FactoryItem != item.ID {
 		t.Fatalf("record = %+v, want the factory's open pull request", rec)
+	}
+}
+
+// A factory pull request's size comes from the controller's own observation of
+// it, never from a second forge read.
+func TestFactoryPullTakesItsSizeFromTheObservation(t *testing.T) {
+	pf := newPullForge(t)
+	f := pullTestFleet(t, pf)
+	s, item := factoryPullItem(t, 9, "head1", []FactoryCheck{{
+		Key: FactoryCheckKey{Kind: "check", Name: "test"}, SHA: "head1",
+		Status: "completed", Conclusion: "success", URL: "https://ci/9",
+	}})
+	if err := f.recordPull(contract.PullRecord{RepoID: "r1", Number: 9, HeadSHA: "head1",
+		Origin: contract.PullOriginFactory, FactoryItem: item.ID, ObservedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	c := NewFactoryController(s, &loopEffects{store: s}, f.now)
+	f.SetFactoryController(c)
+	c.obsMu.Lock()
+	if c.obs.last == nil {
+		c.obs.last = map[string]FactoryObservation{}
+	}
+	c.obs.last[item.ID] = FactoryObservation{PR: &FactoryPR{Number: 9, HeadSHA: "head1", Additions: 12, Deletions: 3}}
+	c.obsMu.Unlock()
+
+	f.observePulls(context.Background())
+
+	if pf.called() {
+		t.Fatalf("a factory item's record was polled for its size: %v", pf.requests)
+	}
+	rec, ok := f.pull("r1#9")
+	if !ok {
+		t.Fatal("the factory record was removed")
+	}
+	if rec.Additions != 12 || rec.Deletions != 3 {
+		t.Fatalf("size = +%d -%d, want the observed +12 -3", rec.Additions, rec.Deletions)
+	}
+}
+
+// A moved head carries no size until the controller observes it: the old
+// head's size does not describe the new one.
+func TestFactoryPullDropsAnOldHeadsSize(t *testing.T) {
+	f := testFleet(t)
+	s, item := factoryPullItem(t, 9, "head2", nil)
+	if err := f.recordPull(contract.PullRecord{RepoID: "r1", Number: 9, HeadSHA: "head1",
+		Additions: 12, Deletions: 3,
+		Origin: contract.PullOriginFactory, FactoryItem: item.ID, ObservedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	f.SetFactoryController(NewFactoryController(s, &loopEffects{store: s}, f.now))
+
+	f.observePulls(context.Background())
+
+	rec, ok := f.pull("r1#9")
+	if !ok {
+		t.Fatal("the factory record was removed")
+	}
+	if rec.HeadSHA != "head2" {
+		t.Fatalf("head = %q, want head2", rec.HeadSHA)
+	}
+	if rec.Additions != 0 || rec.Deletions != 0 {
+		t.Fatalf("size = +%d -%d, want unknown after a moved head", rec.Additions, rec.Deletions)
+	}
+}
+
+// One head costs one single read; a new head costs another.
+func TestAgentPullReadsItsSizeOncePerHead(t *testing.T) {
+	pf := newPullForge(t)
+	pf.setOpen(7, "head1", false)
+	pf.setSize(7, 12, 3)
+	pf.setChecks("head1", map[string]any{"id": 1, "name": "build", "status": "completed", "conclusion": "success"})
+	f := pullTestFleet(t, pf)
+	if err := f.recordPull(contract.PullRecord{RepoID: "r1", Number: 7, HeadSHA: "head1",
+		Origin: contract.PullOriginAgent, ObservedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	f.observePulls(context.Background())
+	if got := pf.pullReads(); got != 1 {
+		t.Fatalf("single reads = %d, want 1", got)
+	}
+	rec, _ := f.pull("r1#7")
+	if rec.Additions != 12 || rec.Deletions != 3 {
+		t.Fatalf("size = +%d -%d, want +12 -3", rec.Additions, rec.Deletions)
+	}
+
+	// The same head again costs no read.
+	if _, err := f.updatePull("r1#7", func(r *contract.PullRecord) error { r.ObservedAt = 1; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	f.observePulls(context.Background())
+	if got := pf.pullReads(); got != 1 {
+		t.Fatalf("single reads on the same head = %d, want 1", got)
+	}
+
+	// A new head is a new size, and a second read.
+	pf.setOpen(7, "head2", false)
+	pf.setChecks("head2")
+	pf.setSize(7, 5, 1)
+	if _, err := f.updatePull("r1#7", func(r *contract.PullRecord) error { r.ObservedAt = 1; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	f.observePulls(context.Background())
+	if got := pf.pullReads(); got != 2 {
+		t.Fatalf("single reads after a moved head = %d, want 2", got)
+	}
+	rec, _ = f.pull("r1#7")
+	if rec.Additions != 5 || rec.Deletions != 1 {
+		t.Fatalf("size after a moved head = +%d -%d, want +5 -1", rec.Additions, rec.Deletions)
+	}
+}
+
+// A size read that fails is not an error about the pull request: the checks
+// the pass read stand, and the size is unknown.
+func TestAgentPullKeepsItsChecksWhenTheSizeFails(t *testing.T) {
+	pf := newPullForge(t)
+	pf.setOpen(7, "abc123", false)
+	pf.setChecks("abc123", map[string]any{"id": 1, "name": "build", "status": "completed", "conclusion": "success"})
+	pf.failPR(http.StatusBadGateway)
+	f := pullTestFleet(t, pf)
+	if err := f.recordPull(contract.PullRecord{RepoID: "r1", Number: 7, HeadSHA: "abc123",
+		Origin: contract.PullOriginAgent, ObservedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	f.observePulls(context.Background())
+
+	rec, ok := f.pull("r1#7")
+	if !ok {
+		t.Fatal("the open record was removed")
+	}
+	if len(rec.Checks) != 1 || rec.Checks[0].State != contract.CheckPassed {
+		t.Fatalf("checks = %+v, want the passed check read", rec.Checks)
+	}
+	if rec.State != contract.PullReady {
+		t.Fatalf("state = %q, want ready", rec.State)
+	}
+	if rec.Additions != 0 || rec.Deletions != 0 {
+		t.Fatalf("size = +%d -%d, want unknown", rec.Additions, rec.Deletions)
 	}
 }

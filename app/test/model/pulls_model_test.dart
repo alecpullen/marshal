@@ -25,6 +25,8 @@ void main() {
     String? agentID = 'a-1',
     String? factoryItem,
     String? url,
+    int additions = 412,
+    int deletions = 96,
   }) => PullRecord(
     id: 'acme/widgets#$number',
     repoID: 'acme/widgets',
@@ -36,8 +38,8 @@ void main() {
     baseRef: 'main',
     headSHA: 'a1b2c3d4',
     draft: false,
-    additions: 412,
-    deletions: 96,
+    additions: additions,
+    deletions: deletions,
     origin: origin,
     agentID: agentID,
     factoryItem: factoryItem,
@@ -524,5 +526,34 @@ void main() {
       reason: 'a fix dispatch is never relabelled or posted as a rerun',
     );
     expect(jsonDecode(posts.single.body), {'check': 'unit', 'mode': 'fix'});
+  });
+
+  test('a factory pull request never shows its item\'s ID', () async {
+    const itemID = 'abcdef0123456789abcdef0123456789';
+    final (_, _, model) = await modelFor([
+      record(
+        number: 1,
+        origin: PullOrigin.pullOriginFactory,
+        factoryItem: itemID,
+        agentID: null,
+      ),
+    ]);
+    final view = model.views.single;
+    expect(view.itemID, itemID);
+    expect(view.fromFactoryItem, isTrue);
+    expect(view.sourceTitle, 'Quiet capture mode');
+    expect(view.sourceTitle, isNot(contains(itemID)));
+  });
+
+  test('both counts zero is not sized', () async {
+    final (_, _, model) = await modelFor([
+      record(number: 1, additions: 0, deletions: 0),
+      record(number: 2, additions: 5, deletions: 0),
+      record(number: 3, additions: 0, deletions: 9),
+    ]);
+    final byNumber = {for (final view in model.views) view.number: view};
+    expect(byNumber[1]!.sized, isFalse);
+    expect(byNumber[2]!.sized, isTrue);
+    expect(byNumber[3]!.sized, isTrue);
   });
 }

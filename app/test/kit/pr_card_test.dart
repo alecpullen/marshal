@@ -14,46 +14,58 @@ void main() {
     bool draft = false,
     bool sending = false,
     String? dispatchError,
-  }) => PullRequestFacts(
-    number: 123,
-    title: 'Quiet capture mode',
-    repo: 'alecpullen/marshal',
-    branch: 'factory/voice-planning',
-    adds: 412,
-    dels: 96,
-    checks: switch (state) {
-      PrState.unavailable => const [],
-      PrState.failing || PrState.fixing => const [
-        Check('build', CheckState.passed),
-        Check('test', CheckState.failed),
-      ],
-      PrState.inProgress => const [
-        Check('build', CheckState.passed),
-        Check('test', CheckState.running),
-      ],
-      PrState.ready => const [
-        Check('build', CheckState.passed),
-        Check('test', CheckState.passed),
-      ],
-    },
-    reviews: '2 reviews passed',
-    age: '26m',
-    state: state,
-    draft: draft,
-    failureTail: '--- FAIL: TestScriptedRecorderQuietMode (4.21s)',
-    checkSummary: switch (state) {
-      PrState.ready => '2 of 2 checks passed',
-      PrState.failing || PrState.fixing => '1 failing: test',
-      PrState.inProgress => '1 of 2 checks passed, the rest running',
-      PrState.unavailable =>
-        'Checks unavailable: the credential is an SSH key, which cannot call '
-            'the API',
-    },
-    sending: sending,
-    dispatchError: dispatchError,
-    sourceKind: ThreadKind.workItem,
-    sourceTitle: 'Voice planning',
-  );
+    String repo = 'marshal',
+    String? branch = 'factory/voice-planning',
+    int? adds = 412,
+    int? dels = 96,
+    String reviews = '2 reviews passed',
+    String sourceTitle = 'Voice planning',
+    String? path,
+  }) {
+    final factsPath =
+        path ?? (branch == null ? repo : '$repo · $branch → main');
+    return PullRequestFacts(
+      number: 123,
+      title: 'Quiet capture mode',
+      repo: repo,
+      branch: branch,
+      adds: adds,
+      dels: dels,
+      path: factsPath,
+      checks: switch (state) {
+        PrState.unavailable => const [],
+        PrState.failing || PrState.fixing => const [
+          Check('build', CheckState.passed),
+          Check('test', CheckState.failed),
+        ],
+        PrState.inProgress => const [
+          Check('build', CheckState.passed),
+          Check('test', CheckState.running),
+        ],
+        PrState.ready => const [
+          Check('build', CheckState.passed),
+          Check('test', CheckState.passed),
+        ],
+      },
+      reviews: reviews,
+      age: '26m',
+      state: state,
+      draft: draft,
+      failureTail: '--- FAIL: TestScriptedRecorderQuietMode (4.21s)',
+      checkSummary: switch (state) {
+        PrState.ready => '2 of 2 checks passed',
+        PrState.failing || PrState.fixing => '1 failing: test',
+        PrState.inProgress => '1 of 2 checks passed, the rest running',
+        PrState.unavailable =>
+          'Checks unavailable: the credential is an SSH key, which cannot call '
+              'the API',
+      },
+      sending: sending,
+      dispatchError: dispatchError,
+      sourceKind: ThreadKind.workItem,
+      sourceTitle: sourceTitle,
+    );
+  }
 
   Future<void> pump(
     WidgetTester tester,
@@ -63,6 +75,13 @@ void main() {
     bool sending = false,
     String? dispatchError,
     double width = 860,
+    String repo = 'marshal',
+    String? branch = 'factory/voice-planning',
+    int? adds = 412,
+    int? dels = 96,
+    String reviews = '2 reviews passed',
+    String sourceTitle = 'Voice planning',
+    String? path,
   }) => pumpKit(
     tester,
     SizedBox(
@@ -73,6 +92,13 @@ void main() {
           draft: draft,
           sending: sending,
           dispatchError: dispatchError,
+          repo: repo,
+          branch: branch,
+          adds: adds,
+          dels: dels,
+          reviews: reviews,
+          sourceTitle: sourceTitle,
+          path: path,
         ),
         actions: actions,
       ),
@@ -318,5 +344,92 @@ void main() {
       await pump(tester, state, width: 390, draft: true);
       expect(tester.takeException(), isNull, reason: '$state');
     }
+  });
+
+  testWidgets('a size that is not known is not drawn', (tester) async {
+    await pump(tester, PrState.ready, adds: null, dels: null);
+    expect(find.text('+0'), findsNothing);
+    expect(find.text('−0'), findsNothing);
+    expect(find.textContaining('+'), findsNothing);
+  });
+
+  testWidgets('no review words, no dot', (tester) async {
+    await pump(tester, PrState.ready, reviews: '');
+    final dots = [
+      for (final text in tester.widgetList<Text>(find.byType(Text)))
+        if ((text.data ?? '').startsWith('·')) text.data,
+    ];
+    expect(dots, isEmpty);
+  });
+
+  testWidgets('a card with no branch names its project, and the whole path '
+      'in a tooltip', (tester) async {
+    await pump(
+      tester,
+      PrState.ready,
+      repo: 'marshal',
+      branch: null,
+      path: 'marshal · factory/voice-planning → main',
+    );
+    expect(find.text('marshal'), findsOneWidget);
+    expect(find.textContaining('→'), findsNothing);
+    expect(
+      hasTip(
+        tester,
+        find.text('marshal'),
+        'marshal · factory/voice-planning → main',
+      ),
+      isTrue,
+    );
+  });
+
+  testWidgets('a path that only repeats the facts is not a tooltip', (
+    tester,
+  ) async {
+    await pump(tester, PrState.ready);
+    expect(
+      hasTip(
+        tester,
+        find.text('marshal · factory/voice-planning → main'),
+        'marshal · factory/voice-planning → main',
+      ),
+      isFalse,
+    );
+  });
+
+  testWidgets('discuss is inside the card, after the forge', (tester) async {
+    for (final state in [PrState.inProgress, PrState.fixing]) {
+      await pump(
+        tester,
+        state,
+        actions: PrActions(openOnForge: () {}, discuss: () {}),
+      );
+      final card = find.byType(PrCard);
+      expect(
+        find.ancestor(
+          of: find.widgetWithText(Btn, 'Discuss with Marshal'),
+          matching: card,
+        ),
+        findsOneWidget,
+        reason: '$state',
+      );
+      if (state == PrState.inProgress) {
+        expect(labels(tester), ['Open on forge', 'Discuss with Marshal']);
+      } else {
+        expect(labels(tester), ['Watch', 'Stop', 'Discuss with Marshal']);
+      }
+    }
+  });
+
+  testWidgets('a source with the same title is named by its kind', (
+    tester,
+  ) async {
+    await pump(
+      tester,
+      PrState.ready,
+      sourceTitle: 'Quiet capture mode',
+      actions: PrActions(openSource: () {}),
+    );
+    expect(find.text('Work item'), findsOneWidget);
   });
 }

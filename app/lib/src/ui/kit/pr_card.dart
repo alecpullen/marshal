@@ -54,15 +54,25 @@ class PullRequestFacts {
     this.dispatchError,
     required this.sourceKind,
     required this.sourceTitle,
+    required this.path,
   });
 
   final int number;
   final String title;
+
+  /// The project's name.
   final String repo;
-  final String branch;
+
+  /// Null when the card does not name its branch: a factory item's (PC3).
+  final String? branch;
   final String base;
-  final int adds;
-  final int dels;
+
+  /// Null when not known: the card then draws no size (PC1).
+  final int? adds;
+  final int? dels;
+
+  /// The whole path, for the tooltip on the facts: "repo · branch → base".
+  final String path;
 
   /// In the forge's order.
   final List<Check> checks;
@@ -133,6 +143,7 @@ class PrActions {
     this.watch,
     this.stop,
     this.openSource,
+    this.discuss,
   });
 
   final VoidCallback? review;
@@ -162,6 +173,9 @@ class PrActions {
 
   /// Open the thread this came from.
   final VoidCallback? openSource;
+
+  /// Talk to Marshal about it. Null draws no button.
+  final VoidCallback? discuss;
 }
 
 /// A pull request with its CI (design-system.md §5): the only way a pull
@@ -192,9 +206,7 @@ class PrCard extends StatelessWidget {
         children: [
           _title(e),
           const SizedBox(height: Space.s4),
-          _branch(e),
-          const SizedBox(height: Space.s12),
-          _checks(e),
+          _facts(e),
           if (pull.failureTail != null && pull.state != PrState.ready) ...[
             const SizedBox(height: Space.s12),
             Container(
@@ -256,37 +268,45 @@ class PrCard extends StatelessWidget {
     );
   }
 
-  Widget _branch(Ember e) => Row(
-    children: [
-      Flexible(
-        child: CutText(
-          '${pull.repo} · ${pull.branch} → ${pull.base}',
-          maxLines: 1,
-          style: e.monoSmall.tint(e.muted),
-        ),
-      ),
-      const SizedBox(width: Space.s12),
-      Text('+${pull.adds}', style: e.monoSmall.tint(e.ok)),
-      const SizedBox(width: Space.s6),
-      Text('−${pull.dels}', style: e.monoSmall.tint(e.err)),
-    ],
-  );
-
-  Widget _checks(Ember e) {
+  Widget _facts(Ember e) {
     final failed = pull.checks.any((c) => c.state == CheckState.failed);
     final ink = switch (pull.state) {
       PrState.failing || PrState.fixing when failed => e.err,
       PrState.unavailable => e.muted,
       _ => e.fg,
     };
+    final branch = pull.branch;
+    final facts = branch == null
+        ? pull.repo
+        : '${pull.repo} · $branch → ${pull.base}';
+    final adds = pull.adds;
+    final dels = pull.dels;
     return Wrap(
-      spacing: Space.s8,
+      spacing: Space.s12,
       runSpacing: Space.s4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
+        CutText(
+          facts,
+          maxLines: 1,
+          style: e.small.tint(e.muted),
+          // Only say more than the card already shows: `CutText` tips whether
+          // or not the text is cut, so a path equal to the facts is left null.
+          tipMessage: pull.path == facts ? null : pull.path,
+        ),
         if (pull.checks.isNotEmpty) CheckStrip(pull.checks),
         Text(pull.checkSummary, style: e.body.tint(ink)),
-        Text('· ${pull.reviews}', style: e.body.tint(e.muted)),
+        if (pull.reviews.trim().isNotEmpty)
+          Text('· ${pull.reviews}', style: e.body.tint(e.muted)),
+        if (adds != null && dels != null)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('+$adds', style: e.monoSmall.tint(e.ok)),
+              const SizedBox(width: Space.s6),
+              Text('−$dels', style: e.monoSmall.tint(e.err)),
+            ],
+          ),
       ],
     );
   }
@@ -329,6 +349,12 @@ class PrCard extends StatelessWidget {
                       ? 'No worker is running to stop'
                       : null,
                 ),
+                if (actions.discuss != null)
+                  Btn(
+                    'Discuss with Marshal',
+                    icon: Glyphs.text_bubble,
+                    onTap: actions.discuss,
+                  ),
               ],
             ),
           ],
@@ -419,6 +445,12 @@ class PrCard extends StatelessWidget {
             ? 'This pull request has no forge link'
             : null,
       ),
+      if (actions.discuss != null)
+        Btn(
+          'Discuss with Marshal',
+          icon: Glyphs.text_bubble,
+          onTap: actions.discuss,
+        ),
     ];
 
     final source = Tip(
@@ -434,7 +466,9 @@ class PrCard extends StatelessWidget {
               const SizedBox(width: Space.s6),
               Flexible(
                 child: CutText(
-                  pull.sourceTitle,
+                  pull.sourceTitle == pull.title
+                      ? pull.sourceKind.word
+                      : pull.sourceTitle,
                   maxLines: 1,
                   style: e.small.tint(ink),
                 ),

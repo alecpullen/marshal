@@ -23,6 +23,7 @@ PrActions pullCardActions(
   VoidCallback? fullLog,
   VoidCallback? watch,
   VoidCallback? openSource,
+  VoidCallback? discuss,
 }) => PrActions(
   review: review,
   // A merge always confirms first, naming the pull request and its base
@@ -42,6 +43,7 @@ PrActions pullCardActions(
   fullLog: fullLog,
   watch: watch,
   openSource: openSource,
+  discuss: discuss,
   // One click: the mode is a fix and the check is the one that is failing, so
   // nothing else is asked (decision 12).
   fix: pull.sending ? null : () => unawaited(model.fix(pull)),

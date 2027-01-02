@@ -885,6 +885,8 @@ func giteaFactoryPR(p giteaPR) FactoryPR {
 		State:     state,
 		Draft:     giteaDraft(p),
 		Mergeable: "",
+		Additions: p.Additions,
+		Deletions: p.Deletions,
 	}
 }
 

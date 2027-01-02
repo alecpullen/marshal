@@ -256,6 +256,10 @@ type factoryGitHubPR struct {
 	Merged   bool       `json:"merged"`
 	MergedAt *time.Time `json:"merged_at"`
 	Draft    bool       `json:"draft"`
+	// Additions and Deletions are the pull request's size in lines. A single
+	// read carries them; a list does not.
+	Additions int `json:"additions"`
+	Deletions int `json:"deletions"`
 	// Mergeable and MergeableState are what GitHub computed about merging the
 	// pull request into its base. GitHub computes them lazily, so Mergeable is
 	// null until it has; a single-pull-request read carries them and a list does
@@ -283,7 +287,7 @@ func (p factoryGitHubPR) factory() FactoryPR {
 	// GitHub's node id is its own stable identity for the pull request, so it
 	// is both the forge id the factory keys on and the node id its GraphQL
 	// draft mutation is asked for.
-	return FactoryPR{Number: p.Number, URL: p.URL, NodeID: p.Node, ForgeID: p.Node, State: state, Draft: p.Draft, HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, BaseRef: p.Base.Ref, BaseSHA: p.Base.SHA}
+	return FactoryPR{Number: p.Number, URL: p.URL, NodeID: p.Node, ForgeID: p.Node, State: state, Draft: p.Draft, HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA, BaseRef: p.Base.Ref, BaseSHA: p.Base.SHA, Additions: p.Additions, Deletions: p.Deletions}
 }
 
 // mergeability maps GitHub's answer onto the three the factory acts on.

@@ -70,6 +70,56 @@ func TestARefusedTokenReachesTheItemsStatus(t *testing.T) {
 	}
 }
 
+// A refused token must not hide a question a person still has to answer: a
+// pending plan change and a worker's ask both stay the person's move.
+func TestARefusedTokenDoesNotHideAPendingPlanChange(t *testing.T) {
+	api, store, c := revisionWaitingAPI(t)
+	item := savedProposal(t, store, "plan-refusal-person", "awaiting_authorization", "assessed", api.statusNow())
+	c.obsMu.Lock()
+	c.noteTokenRefusalLocked(item.RepoID, "GitHub", api.statusNow())
+	c.obsMu.Unlock()
+
+	st, err := api.Status(context.Background(), item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.WaitingOn != contract.FactoryWaitingPerson {
+		t.Fatalf("waitingOn = %q, want person: a pending plan change is the person's move despite a refused token", st.WaitingOn)
+	}
+	if want := item.Proposals[0].CreatedAt; !st.WaitingSince.Equal(want) {
+		t.Fatalf("waitingSince = %s, want the proposal's %s", st.WaitingSince, want)
+	}
+	if st.PendingRevision == nil {
+		t.Fatal("the status names no pending revision")
+	}
+	if st.WaitingReason == tokenRefusedReason("GitHub") {
+		t.Fatal("the status names the refused token instead of the pending plan change")
+	}
+}
+
+func TestARefusedTokenDoesNotHideAWorkersAsk(t *testing.T) {
+	s := openVisibilityStore(t)
+	now := time.Date(2026, 12, 13, 2, 0, 0, 0, time.UTC)
+	c := NewFactoryController(s, nil, func() time.Time { return now })
+	item := runningReviewer(t, s, "reviewer", "agent-refusal", now)
+	c.admitAfterRecovery()
+	asked := now.Add(-10 * time.Minute)
+	c.SetWorkerAsk(func(agentID string) (FactoryWorkerAsk, bool) {
+		if agentID != "agent-refusal" {
+			return FactoryWorkerAsk{}, false
+		}
+		return FactoryWorkerAsk{Kind: contract.PendingApproval, RequestID: "req-refusal", Text: "Approve?", Since: asked}, true
+	})
+	c.obsMu.Lock()
+	c.noteTokenRefusalLocked(item.RepoID, "GitHub", now)
+	c.obsMu.Unlock()
+
+	got, since := c.factoryWaitingOn(item, now)
+	if got != contract.FactoryWaitingPerson || !since.Equal(asked) {
+		t.Fatalf("waitingOn = %q since %s, want person since %s: a worker's ask stays the person's move despite a refused token", got, since, asked)
+	}
+}
+
 func TestARefusedTokenIsTriedOncePerFiveMinutes(t *testing.T) {
 	x := newResilienceFixture(t, failFor(unauthorizedError()))
 	a := resilienceItem(t, x.s, "plan-a", nil)
@@ -104,21 +154,25 @@ func TestARefusedTokenHoldsOnlyItsRepository(t *testing.T) {
 		return resilienceGoodObservation(it), nil
 	})
 	a := resilienceItem(t, x.s, "plan-a", func(dst *FactoryItem) { dst.RepoID = "repo-a" })
-	b := resilienceItem(t, x.s, "plan-b", func(dst *FactoryItem) { dst.RepoID = "repo-b" })
+	resilienceItem(t, x.s, "plan-b", func(dst *FactoryItem) { dst.RepoID = "repo-b" })
 	x.tick(t)
 	if calls := x.f.observed(); calls != 2 {
 		t.Fatalf("%d observations across two repositories, want 2", calls)
 	}
 	x.clock.advance(time.Minute)
 	x.tick(t)
+	// The other repository's item is read again while repo-a's token is
+	// refused; what it derives from that read is its own business, so the
+	// refusal's effect is pinned by the read count, repo-a's unchanged item and
+	// repo-b having no refusal of its own.
 	if calls := x.f.observed(); calls != 3 {
-		t.Fatalf("%d observations after one minute: the other repository was not read (%d)", calls, calls)
+		t.Fatalf("%d observations after one minute: the other repository was not read", calls)
 	}
-	if got := x.item(t, a.ID); got.Decision != nil {
-		t.Fatalf("the refused repository raised %+v", got.Decision)
+	if got := x.item(t, a.ID); got.Decision != nil || got.State != "checking" {
+		t.Fatalf("the refused repository moved: state=%s decision=%+v", got.State, got.Decision)
 	}
-	if got := x.item(t, b.ID); got.Decision != nil {
-		t.Fatalf("the other repository raised %+v", got.Decision)
+	if _, ok := x.c.tokenRefusal("repo-b"); ok {
+		t.Fatal("the refusal was recorded for the other repository too")
 	}
 }
 

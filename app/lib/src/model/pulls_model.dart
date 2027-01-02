@@ -141,8 +141,8 @@ class PullView {
   /// The work item that opened this pull request, or null for any other origin.
   String? get itemID {
     if (!fromFactoryItem) return null;
-    final id = record.factoryItem ?? '';
-    return id.trim().isEmpty ? null : id;
+    final id = (record.factoryItem ?? '').trim();
+    return id.isEmpty ? null : id;
   }
 
   /// Whether the forge said how large it is. Both counts zero is not known.

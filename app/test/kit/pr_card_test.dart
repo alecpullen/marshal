@@ -383,6 +383,20 @@ void main() {
     );
   });
 
+  testWidgets('a path that only repeats the facts is not a tooltip', (
+    tester,
+  ) async {
+    await pump(tester, PrState.ready);
+    expect(
+      hasTip(
+        tester,
+        find.text('marshal · factory/voice-planning → main'),
+        'marshal · factory/voice-planning → main',
+      ),
+      isFalse,
+    );
+  });
+
   testWidgets('discuss is inside the card, after the forge', (tester) async {
     for (final state in [PrState.inProgress, PrState.fixing]) {
       await pump(

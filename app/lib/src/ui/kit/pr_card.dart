@@ -290,7 +290,9 @@ class PrCard extends StatelessWidget {
           facts,
           maxLines: 1,
           style: e.small.tint(e.muted),
-          tipMessage: pull.path,
+          // Only say more than the card already shows: `CutText` tips whether
+          // or not the text is cut, so a path equal to the facts is left null.
+          tipMessage: pull.path == facts ? null : pull.path,
         ),
         if (pull.checks.isNotEmpty) CheckStrip(pull.checks),
         Text(pull.checkSummary, style: e.body.tint(ink)),

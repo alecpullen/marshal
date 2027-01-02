@@ -549,9 +549,11 @@ void main() {
     final (_, _, model) = await modelFor([
       record(number: 1, additions: 0, deletions: 0),
       record(number: 2, additions: 5, deletions: 0),
+      record(number: 3, additions: 0, deletions: 9),
     ]);
     final byNumber = {for (final view in model.views) view.number: view};
     expect(byNumber[1]!.sized, isFalse);
     expect(byNumber[2]!.sized, isTrue);
+    expect(byNumber[3]!.sized, isTrue);
   });
 }

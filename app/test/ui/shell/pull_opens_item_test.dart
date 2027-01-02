@@ -6,7 +6,6 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../../model/support.dart';
-import '../../support/fake_bridge.dart';
 import '../../support/fake_services.dart';
 import '../../support/pulls.dart';
 

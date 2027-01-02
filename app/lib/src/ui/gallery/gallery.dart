@@ -2424,7 +2424,7 @@ class _GalleryState extends State<Gallery> {
         number: 123,
         title: 'Voice planning: quiet capture mode',
         repo: 'marshal',
-        branch: 'factory/voice-planning',
+        branch: null,
         adds: null,
         dels: null,
         path: 'marshal · factory/voice-planning → main',

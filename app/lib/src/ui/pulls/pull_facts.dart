@@ -1,4 +1,5 @@
 import '../../model/age.dart';
+import '../../model/nav_model.dart' show projectName;
 import '../../model/pulls_model.dart';
 import '../../model/thread_ref.dart' as model;
 import '../kit/kit.dart';
@@ -31,7 +32,11 @@ PullRequestFacts pullFactsOf(PullView view, {required DateTime now}) {
   final branch = view.fromFactoryItem || view.branch.isEmpty
       ? null
       : view.branch;
-  final path = branch == null ? repo : '$repo · $branch → ${view.base}';
+  // The whole path in the tooltip, even when the card itself does not name the
+  // branch (PC3): a factory card still tells you where it is.
+  final path = view.branch.isEmpty
+      ? repo
+      : '$repo · ${view.branch} → ${view.base}';
   return PullRequestFacts(
     number: view.number,
     title: view.title,
@@ -62,11 +67,7 @@ PullRequestFacts pullFactsOf(PullView view, {required DateTime now}) {
 String _projectName(PullView view) {
   final root = view.projectRoot.trim();
   if (root.isEmpty) return view.repo;
-  final parts = [
-    for (final part in root.split(RegExp(r'[/\\]')))
-      if (part.isNotEmpty) part,
-  ];
-  return parts.isEmpty ? view.repo : parts.last;
+  return projectName(root);
 }
 
 /// One check in the kit's vocabulary.

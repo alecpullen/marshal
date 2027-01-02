@@ -4516,8 +4516,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       );
     }
     final itemID = pull.itemID;
-    if (itemID != null && pull.host.trim().isNotEmpty) {
-      return () => navigation.go(Place.work(host: pull.host, id: itemID));
+    final host = pull.host.trim();
+    if (itemID != null && host.isNotEmpty) {
+      return () => navigation.go(Place.work(host: host, id: itemID));
     }
     return null;
   }

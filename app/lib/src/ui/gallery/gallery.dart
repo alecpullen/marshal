@@ -123,6 +123,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('GateList', _gateLists()),
         ..._section('Rows', _rows()),
         ..._section('PropertyList', _propertyLists()),
+        ..._section('FactList', _factLists()),
         ..._section('WorkRow', _workRows()),
         ..._section('LargeTitleScaffold', _largeTitles()),
         ..._section('PlanChecklist', _planChecklists()),
@@ -170,7 +171,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('GaugeButton', _gaugeButtons()),
         ..._section('ProviderBlock', _providerBlocks()),
         ..._section('InferencePanel', _inferencePanels()),
-        ..._section('Segmented, Toggle', _controls()),
+        ..._section('Segmented, Toggle, TickRow', _controls()),
         ..._section('OrderList', _orderLists()),
         ..._section('AttentionLine', [
           AttentionLine(
@@ -1115,6 +1116,21 @@ class _GalleryState extends State<Gallery> {
           const Property('Checks', '1 of 1 passed', tone: Status.ready),
           const Property('Started', '5h ago by you'),
           Property('Owner', 'Urgent fix', onTap: _noop),
+        ],
+      ),
+    ),
+  ];
+
+  /// A confirmation's short facts: a muted word in a fixed column and what it
+  /// stands for beside it.
+  List<Widget> _factLists() => [
+    _narrow(
+      Layout.reading,
+      const FactList(
+        facts: [
+          Fact('Stops', '1 idle agent, “hello claude”'),
+          Fact('Hidden', '4 finished work items, 1 thread'),
+          Fact('Stays', 'The folder, its branches and its open pull requests'),
         ],
       ),
     ),
@@ -3043,6 +3059,25 @@ class _GalleryState extends State<Gallery> {
       Toggle(value: false, tooltip: 'Wait for a lane', onChanged: (_) {}),
       const Toggle(value: false, tooltip: 'Not set here', onChanged: null),
     ]),
+    _narrow(
+      Layout.reading,
+      TickRow(
+        label: 'Also disconnect its repository',
+        description:
+            'Deletes the token saved for the repository. Nothing changes at '
+            'the forge.',
+        value: true,
+        onChanged: (_) {},
+      ),
+    ),
+    _narrow(
+      Layout.reading,
+      const TickRow(
+        label: 'Also disconnect its repository',
+        value: false,
+        onChanged: null,
+      ),
+    ),
   ];
 
   List<Widget> _orderLists() => [

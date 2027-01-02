@@ -17,6 +17,7 @@ import 'package:marshal_app/src/model/model_choices.dart';
 import 'package:marshal_app/src/model/place.dart';
 import 'package:marshal_app/src/model/project_model.dart';
 import 'package:marshal_app/src/model/project_recall_model.dart';
+import 'package:marshal_app/src/model/remove_project_model.dart';
 import 'package:marshal_app/src/model/thread_ref.dart' as threads;
 import 'package:marshal_app/src/model/section_model.dart' show SaveState;
 import 'package:marshal_app/src/model/work_item_model.dart'
@@ -1898,5 +1899,193 @@ void main() {
       tester.widget<EditableText>(find.byType(EditableText)).controller.text,
       '',
     );
+  });
+
+  testWidgets('Defaults and the actions menu both open the removal sheet', (
+    tester,
+  ) async {
+    RemoveProjectModel build() => RemoveProjectModel.fixture(
+      root: '/home/u/alpha',
+      removal: removalFixture(root: '/home/u/alpha', agents: const []),
+    );
+
+    // Defaults, wide: the last section's button.
+    await _pumpTall(
+      tester,
+      ProjectPage(
+        model: _model(),
+        initialTab: 3,
+        now: _now,
+        removeProjectFor: build,
+      ),
+    );
+    await tester.pump();
+    expect(find.text('This project'), findsOneWidget);
+    expect(find.text('Remove from Studio'), findsOneWidget);
+    expect(find.widgetWithText(Btn, 'Remove…'), findsOneWidget);
+    await tester.tap(find.widgetWithText(Btn, 'Remove…'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove alpha from the Studio?'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+
+    // The wide header's Project actions menu, on a tab that is not Defaults.
+    await tester.tap(find.text('Work'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Project actions'));
+    await tester.pump();
+    expect(find.text('Remove from Studio…'), findsOneWidget);
+    await tester.tap(find.text('Remove from Studio…'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove alpha from the Studio?'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+
+    // The phone's Project actions menu, on another tab.
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: TopBarScope(
+          bar: ({
+            required title,
+            parentLabel,
+            onParent,
+            views,
+            subtitle,
+            extras = const [],
+            facts = const [],
+            actions = const [],
+            usage,
+          }) => TopBar(title: title, actions: actions, compact: true),
+          child: ProjectPage(
+            model: _model(),
+            now: _now,
+            removeProjectFor: build,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('Project actions'));
+    await tester.pump();
+    expect(find.text('Remove from Studio…'), findsOneWidget);
+    await tester.tap(find.text('Remove from Studio…'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove alpha from the Studio?'), findsOneWidget);
+  });
+
+  testWidgets('an unsaved Defaults edit is asked about before the sheet', (
+    tester,
+  ) async {
+    final model = _model();
+    final guard = UnsavedGuard();
+    addTearDown(guard.dispose);
+    var built = 0;
+    await _pumpTall(
+      tester,
+      ProjectPage(
+        model: model,
+        initialTab: 3,
+        guard: guard,
+        now: _now,
+        removeProjectFor: () {
+          built++;
+          return RemoveProjectModel.fixture(root: '/home/u/alpha');
+        },
+      ),
+    );
+    await tester.pump();
+    model.setRounds('7');
+    await tester.pump();
+
+    await tester.tap(find.widgetWithText(Btn, 'Remove…'));
+    await tester.pumpAndSettle();
+    expect(find.text('Leave without saving?'), findsOneWidget);
+    await tester.tap(find.text('Keep editing'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove alpha from the Studio?'), findsNothing);
+    expect(built, 0);
+    expect(model.draft!.rounds, '7');
+
+    await tester.tap(find.widgetWithText(Btn, 'Remove…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discard the edit'));
+    await tester.pumpAndSettle();
+    expect(built, 1);
+    expect(find.text('Remove alpha from the Studio?'), findsOneWidget);
+  });
+
+  testWidgets('a removed project page says so and offers Work', (tester) async {
+    var openedWork = 0;
+    await _pumpTall(
+      tester,
+      ProjectPage(
+        model: _model(),
+        now: _now,
+        removed: true,
+        onOpenWork: () => openedWork++,
+      ),
+    );
+    await tester.pump();
+    expect(
+      find.text('This project is no longer in this Studio.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.widgetWithText(Btn, 'Work'));
+    expect(openedWork, 1);
+  });
+
+  testWidgets('removing from the shell goes to Work and shows the notice', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final fixture = (await tester.runAsync(
+      () => ModelFixture.start([
+        FixtureHost(
+          name: 'local',
+          projects: [project('/home/u/alpha')],
+          agents: [agent(id: 'a-1', project: '/home/u/alpha')],
+        ),
+      ]),
+    ))!;
+    await tester.runAsync(() => fixture.refresh());
+    final inbox = InboxModel(fixture.store, client: fixture.clientFor);
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Studio(
+          services: fakeServices(
+            store: fixture.store,
+            inbox: inbox,
+            projectFor: (host, root) => _model(),
+            removeProjectFor: (host, root) => RemoveProjectModel(
+              root: root,
+              read: (_) async =>
+                  removalFixture(root: root, agents: const [], repos: const []),
+              remove: (_) async => const [],
+            ),
+          ),
+          initialPlace: const Place(PlaceKind.project, id: '/home/u/alpha'),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.text('Defaults'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.widgetWithText(Btn, 'Remove…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Btn, 'Remove…'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove alpha from the Studio?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(Btn, 'Remove from Studio'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Removed alpha from the Studio.'), findsOneWidget);
+    expect(tester.widget<Shell>(find.byType(Shell)).place, const Place.floor());
   });
 }

@@ -250,9 +250,10 @@ until the work it names lands.
 | POST | `/api/pending/X/approve` | approveIntake |  |
 | POST | `/api/pending/X/deny` | denyIntake |  |
 | POST | `/api/permissions/X` | answerPermission |  |
-| DELETE | `/api/projects` | — | dropped: the Studio adds projects and never removes one |
+| DELETE | `/api/projects` | removeProject | removes a project from every page, keeping its files (remove-project R1) |
 | GET | `/api/projects` | projects |  |
 | POST | `/api/projects` | — | dropped: the Studio adds a project through `POST /api/projects/new` ([new-project](new-project.md)) |
+| GET | `/api/projects/removal` | projectRemoval | what removing a project would do, and what blocks it (remove-project R3) |
 | POST | `/api/projects/friction` | projectFriction | ML-09: the selected project’s recent saved postmortems reviewed for two fixed tool-call friction signals without opening a session |
 | POST | `/api/projects/friction/example` | projectFrictionExample | ML-09: one exact saved friction example reopened and verified without returning report text |
 | GET | `/api/projects/health` | projectHealth |  |

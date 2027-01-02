@@ -404,6 +404,14 @@ const Map<String, String> clientCalls = {
   'projectCreation':
       'requests only: a clone runs git against a remote the fixture does not '
       'serve',
+  'projectRemoval':
+      'requests only: removing a project is exercised in '
+      'test/model/remove_project_model_test.dart over the model, not a seeded '
+      'bridge',
+  'removeProject':
+      'requests only: removing a project is exercised in '
+      'test/model/remove_project_model_test.dart over the model, not a seeded '
+      'bridge',
   'projectDocument': 'live/hosts_projects_test.dart',
   'projectFriction':
       'requests only: project friction is exercised in '

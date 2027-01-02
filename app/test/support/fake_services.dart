@@ -19,6 +19,7 @@ import 'package:marshal_app/src/model/marshal_activity.dart'
     show MarshalAuditSource;
 import 'package:marshal_app/src/model/marshal_model.dart';
 import 'package:marshal_app/src/model/new_project_model.dart';
+import 'package:marshal_app/src/model/remove_project_model.dart';
 import 'package:marshal_app/src/model/new_work_model.dart';
 import 'package:marshal_app/src/model/overview_model.dart'
     show FleetAudit, FleetUsage;
@@ -96,6 +97,7 @@ StudioServices fakeServices({
   Future<bool> Function(String host, String projectRoot)? canApproveMarshal,
   ProjectMemory? memory,
   NewProjectModel Function(String host)? newProjectFor,
+  RemoveProjectModel Function(String host, String root)? removeProjectFor,
   ShareModel Function(String host, String agentId)? shareFor,
   InspectorBuilder? inspectorFor,
   HandoffBuilder? handoffFor,
@@ -171,6 +173,7 @@ StudioServices fakeServices({
       agentOptionsFor: agentOptionsFor,
       newWorkFor: newWorkFor,
       newProjectFor: newProjectFor,
+      removeProjectFor: removeProjectFor,
       memory: memory,
     ),
     marshal: MarshalServices(

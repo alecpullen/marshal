@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,6 +40,7 @@ import 'package:marshal_app/src/model/secrets_model.dart';
 import 'package:marshal_app/src/model/session_access_model.dart';
 import 'package:marshal_app/src/model/stack_store.dart';
 import 'package:marshal_app/src/model/suggestions_model.dart';
+import 'package:marshal_app/src/model/talk_desk.dart';
 import 'package:marshal_app/src/model/usage_model.dart';
 import 'package:marshal_app/src/model/watches_model.dart';
 import 'package:marshal_app/src/ui/automations/automations_place.dart';
@@ -73,6 +75,7 @@ import 'package:marshal_app/src/ui/settings/inference_section.dart';
 import 'package:marshal_app/src/ui/shell/shell.dart';
 
 import '../model/support.dart';
+import 'fake_bridge.dart';
 import 'fake_services.dart';
 import 'inference.dart';
 import 'pulls.dart';
@@ -136,12 +139,26 @@ class StudioFixture {
   static Future<StudioFixture> start(
     WidgetTester tester, {
     List<FixtureHost>? hosts,
+    List<contract.Thread>? threads,
   }) async {
     final fixture = (await tester.runAsync(
       () => ModelFixture.start(hosts ?? studioHosts()),
     ))!;
 
     await tester.runAsync(() async {
+      if (threads != null) {
+        fixture.bridges['local']!.reply(
+          'GET',
+          '/api/threads',
+          FakeReply(
+            200,
+            headers: const {'content-type': 'application/json'},
+            body: jsonEncode({
+              'threads': [for (final thread in threads) thread.toJson()],
+            }),
+          ),
+        );
+      }
       fixture.serve(
         'local',
         '/api/sessions/all',
@@ -187,11 +204,15 @@ class StudioFixture {
     });
 
     final places = _HostPlaces(fixture);
+    final talks = threads == null
+        ? null
+        : TalkDesk(store: fixture.store, clientFor: fixture.clientFor);
     final services = fakeServices(
       store: fixture.store,
       inbox: inbox,
       factory: factory,
       pulls: pulls,
+      talks: talks,
       // The shell owns (and disposes) one queue model per host per window.
       queueFor: (host) => QueueModel(
         fixture.registry,
@@ -258,6 +279,7 @@ class StudioFixture {
     studio = StudioFixture._(fixture, services, () {
       messenger.setMockMethodCallHandler(SystemChannels.navigation, null);
       messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      talks?.dispose();
       places.dispose();
       factory.dispose();
       inbox.dispose();

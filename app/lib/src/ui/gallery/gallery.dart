@@ -4299,7 +4299,7 @@ class _GalleryState extends State<Gallery> {
   /// the height the frame leaves (design-system.md §10).
   Widget _wideFullHeightSheet(BuildContext context) => SizedBox(
     width: Layout.reviewSheet,
-    height: 320,
+    height: Layout.phone,
     child: Sheet(
       title: 'Review',
       maxWidth: Layout.reviewSheet,

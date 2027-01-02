@@ -143,14 +143,27 @@ class _ReviewSheetFrame extends StatelessWidget {
               child: SizedBox(
                 width: width,
                 height: height,
-                child: Sheet(
-                  title: 'Review',
-                  headerTrailing: steps,
-                  scrollable: false,
-                  fullHeightNarrow: true,
-                  fullHeightWide: true,
-                  maxWidth: Layout.reviewSheet,
-                  child: child,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: e.bg,
+                    border: Border.all(color: e.border, width: Sizes.border),
+                    borderRadius: BorderRadius.circular(Radii.panel),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(Radii.panel),
+                    child: DefaultTextStyle(
+                      style: e.body,
+                      child: Sheet(
+                        title: 'Review',
+                        headerTrailing: steps,
+                        scrollable: false,
+                        fullHeightNarrow: true,
+                        fullHeightWide: true,
+                        maxWidth: Layout.reviewSheet,
+                        child: child,
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),

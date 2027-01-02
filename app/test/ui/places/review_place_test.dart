@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/model/draft_review.dart';
 import 'package:marshal_app/src/model/factory_store.dart';

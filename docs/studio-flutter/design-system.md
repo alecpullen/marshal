@@ -432,7 +432,10 @@ column when open; its `groups` are one per host when several run lanes, each
 with its reach and capacity, and the lanes of each come first as rows. Its rows
 are `WorkRow`'s list form: dot or number, title, age and one sentence, no
 buttons — the actions are on the page, and the row's menu is a `HoverMenu`. The
-list keeps its scroll while items are opened. With nothing chosen the first
+list keeps its scroll while items are opened. A draft is reviewed in a sheet
+over the page ([studio-review-sheet](../studio-review-sheet/feature-spec.md)):
+*Review* opens it over Work, which stays behind it with its filter and scroll
+offset, and closing the sheet decides nothing about the draft. With nothing chosen the first
 item is drawn, without a history entry. Between `Layout.narrow` and
 `Layout.medium` the column is alone, and an opened item takes its place, with
 the breadcrumb's *Work* leading back. Below `Layout.narrow` nothing changes:

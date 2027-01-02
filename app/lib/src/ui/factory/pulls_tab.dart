@@ -87,6 +87,7 @@ class PullsTab extends StatelessWidget {
       watch: actions.watch,
       stop: actions.stop,
       openSource: actions.openSource,
+      discuss: actions.discuss,
     );
   }
 

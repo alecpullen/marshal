@@ -119,20 +119,12 @@ class PullsPlace extends StatelessWidget {
             (view.host, view.record.id),
             Padding(
               padding: const EdgeInsets.only(bottom: Space.s12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  PrCard(
-                    pull: pullFactsOf(view, now: now),
-                    actions:
-                        actionsFor?.call(context, view) ?? const PrActions(),
-                  ),
-                  _DiscussAction(
-                    pull: view,
-                    canDiscuss: canDiscuss,
-                    onDiscuss: onDiscuss,
-                  ),
-                ],
+              child: _DiscussAction(
+                pull: view,
+                facts: pullFactsOf(view, now: now),
+                actions: actionsFor?.call(context, view) ?? const PrActions(),
+                canDiscuss: canDiscuss,
+                onDiscuss: onDiscuss,
               ),
             ),
           ),
@@ -197,16 +189,24 @@ class PullsPlace extends StatelessWidget {
   }
 }
 
-/// *Discuss with Marshal* under one pull request's card (supervisor design
-/// D3): offered only once the session's read on the pull request's source is
-/// known, so a source that cannot be read offers no control.
+/// A pull request's card with *Discuss with Marshal* inside it (supervisor
+/// design D3): offered only once the session's read on the pull request's
+/// source is known, so a source that cannot be read offers no control.
 ///
 /// It sends nothing by opening the conversation: the reference is context,
 /// never consent.
 class _DiscussAction extends StatefulWidget {
-  const _DiscussAction({required this.pull, this.canDiscuss, this.onDiscuss});
+  const _DiscussAction({
+    required this.pull,
+    required this.facts,
+    required this.actions,
+    this.canDiscuss,
+    this.onDiscuss,
+  });
 
   final PullView pull;
+  final PullRequestFacts facts;
+  final PrActions actions;
   final Future<bool> Function(PullView pull)? canDiscuss;
   final void Function(BuildContext context, PullView pull)? onDiscuss;
 
@@ -263,17 +263,24 @@ class _DiscussActionState extends State<_DiscussAction> {
   @override
   Widget build(BuildContext context) {
     final onDiscuss = widget.onDiscuss;
-    if (!_readable || onDiscuss == null) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(top: Space.s8),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: Btn(
-          'Discuss with Marshal',
-          icon: Glyphs.text_bubble,
-          onTap: () => onDiscuss(context, widget.pull),
-        ),
-      ),
-    );
+    final actions = _readable && onDiscuss != null
+        ? _withDiscuss(widget.actions, () => onDiscuss(context, widget.pull))
+        : widget.actions;
+    return PrCard(pull: widget.facts, actions: actions);
   }
+
+  static PrActions _withDiscuss(PrActions a, VoidCallback discuss) => PrActions(
+    review: a.review,
+    merge: a.merge,
+    mergeNote: a.mergeNote,
+    mergeFirst: a.mergeFirst,
+    openOnForge: a.openOnForge,
+    fix: a.fix,
+    fixChoices: a.fixChoices,
+    fullLog: a.fullLog,
+    watch: a.watch,
+    stop: a.stop,
+    openSource: a.openSource,
+    discuss: discuss,
+  );
 }

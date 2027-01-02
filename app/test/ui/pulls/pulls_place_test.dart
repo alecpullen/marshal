@@ -140,6 +140,14 @@ void main() {
     );
     await tester.pump();
     expect(find.text('Discuss with Marshal'), findsOneWidget);
+    expect(
+      find.ancestor(
+        of: find.text('Discuss with Marshal'),
+        matching: find.byType(PrCard),
+      ),
+      findsOneWidget,
+      reason: 'every button is inside the card',
+    );
     await tester.tap(find.text('Discuss with Marshal'));
     await tester.pump();
     expect(discussed, 1, reason: 'the PR entry opens the conversation');

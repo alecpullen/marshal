@@ -4502,14 +4502,21 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return null;
   }
 
-  /// Opens the thread a pull request came from, when the fleet still lists it.
-  /// Null leaves the card's button disabled rather than opening nothing.
+  /// Opens what a pull request came from: its thread when the fleet still
+  /// lists it, else the work item that opened it. Null leaves the card's
+  /// button disabled rather than opening nothing.
   VoidCallback? _openThread(PlaceNavigation navigation, PullView pull) {
     final thread = pull.thread;
-    if (thread == null) return null;
-    return () => navigation.go(
-      Place(PlaceKind.thread, host: thread.host, id: thread.id),
-    );
+    if (thread != null) {
+      return () => navigation.go(
+        Place(PlaceKind.thread, host: thread.host, id: thread.id),
+      );
+    }
+    final itemID = pull.itemID;
+    if (itemID != null && pull.host.trim().isNotEmpty) {
+      return () => navigation.go(Place.work(host: pull.host, id: itemID));
+    }
+    return null;
   }
 
   /// Every host that lists the project at [root], in the fleet's order

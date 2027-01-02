@@ -10,6 +10,7 @@ import 'backlog_picks.dart';
 import 'agent_accounts_model.dart' show readSendingLimit;
 import 'composer_model.dart';
 import 'fleet_store.dart' show FleetStore;
+import 'marshal_return.dart';
 import 'nav_model.dart' show projectName;
 import 'request_id.dart';
 import 'session_access_model.dart';
@@ -47,6 +48,14 @@ class TalkDesk extends ChangeNotifier {
   final String? Function(String key)? readPreference;
   final void Function(String key, String value)? writePreference;
   final ThreadsModel threads;
+
+  /// What the Marshal page opens on (marshal-page P1 to P4).
+  late final MarshalReturn returning = MarshalReturn(
+    threads: threads,
+    now: () => store.now,
+    read: readPreference,
+    write: writePreference,
+  );
 
   /// Told the thread the first message made.
   void Function(String host, Thread thread)? onStarted;

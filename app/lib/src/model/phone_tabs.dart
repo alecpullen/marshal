@@ -21,14 +21,25 @@ class PhoneTabs {
   /// The tab on screen.
   PhoneTab get current => _current;
 
-  /// The page a tab opens at.
+  /// The page a tab opens at. Marshal's own page is its list of threads
+  /// (marshal-page P5): the bare place is what the rule decides, and is never
+  /// put in a stack.
   static Place root(PhoneTab tab) => switch (tab) {
     PhoneTab.now => const Place.now(),
     PhoneTab.work => const Place.floor(),
-    PhoneTab.marshal => const Place.marshal(),
+    PhoneTab.marshal => const Place.threads(),
     PhoneTab.chats => const Place(PlaceKind.chats),
     PhoneTab.more => const Place(PlaceKind.more),
   };
+
+  /// Whether [place] is the Marshal page with nothing open: the bare place, or
+  /// the list of threads, which is the tab's own page.
+  static bool _marshalHome(Place place) =>
+      place.kind == PlaceKind.marshal &&
+      place.host == null &&
+      place.id == null &&
+      place.talk == null &&
+      place.draft == null;
 
   /// What identifies a place's page: two places with the same key are one page
   /// showing something else (a view, a section, a filter), so its state stays.
@@ -55,12 +66,7 @@ class PhoneTabs {
   static bool isRoot(Place place) => switch (place.kind) {
     PlaceKind.now => place.id == null && !place.showTriage,
     PlaceKind.floor => place.id == null,
-    PlaceKind.marshal =>
-      place.host == null &&
-          place.id == null &&
-          place.talk == null &&
-          place.draft == null &&
-          !place.threadList,
+    PlaceKind.marshal => _marshalHome(place),
     PlaceKind.overview ||
     PlaceKind.inbox ||
     PlaceKind.chats ||
@@ -95,6 +101,14 @@ class PhoneTabs {
     _visited = true;
     _current = tab;
     final stack = _stacks[tab]!;
+    // Marshal's own page is its list, whatever opens there: the bare place
+    // never enters a stack.
+    if (tab == PhoneTab.marshal && _marshalHome(place)) {
+      stack
+        ..clear()
+        ..add(root(PhoneTab.marshal));
+      return;
+    }
     // The tab's own root page, whatever it has selected or filtered to.
     if (isRoot(place) && pageOf(place) == pageOf(root(tab))) {
       stack
@@ -126,8 +140,17 @@ class PhoneTabs {
 
   /// Where a tap on [tab] goes: the page left there, or the tab's own page when
   /// it is already the tab on screen.
-  Place destination(PhoneTab tab) =>
-      tab == _current ? root(tab) : _stacks[tab]!.last;
+  ///
+  /// Marshal's is the bare place when another tab is on screen, so what opens
+  /// there is decided then (marshal-page P1 to P5): the last thread if it is
+  /// recent, a new thread otherwise. Pressed again while on Marshal it opens
+  /// the list.
+  Place destination(PhoneTab tab) {
+    if (tab == PhoneTab.marshal) {
+      return tab == _current ? root(tab) : const Place.marshal();
+    }
+    return tab == _current ? root(tab) : _stacks[tab]!.last;
+  }
 
   /// The tab and page of every place any stack holds: the pages that keep
   /// their state while another is on screen.

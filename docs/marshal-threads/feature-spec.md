@@ -97,8 +97,8 @@ not a block folded inside the one conversation. Section 10 lists what it replace
   The state is worked out from records, never written by the model.
 - **T13. The title** is generated from the first message in the background, and the
   person can rename it.
-- **T14. Opening Marshal** shows whatever was open there last, and Factory watch the
-  first time. On the phone it opens on the list.
+- **T14. Opening Marshal** shows the last page open on this device when it is less
+  than 30 minutes old, and a new thread otherwise (marshal-page P1 to P5).
 - **T15. Now lists a thread that needs the person** as it lists any other ask, and
   answering there or in the thread is the same answer.
 

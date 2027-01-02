@@ -2636,14 +2636,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // question and the sheet are routes of the navigator: neither is pushed
     // until the frame is over.
     await WidgetsBinding.instance.endOfFrame;
-    if (!mounted) return;
-    if (!await _mayLeave()) {
-      if (!mounted) return;
+    // The awaits here outlast a frame and can outlast a person answering the
+    // guard. A newer address the router delivered in that time has already
+    // adopted itself, so this one is stale and must leave the screen alone.
+    if (!mounted || widget.initialPlace != next) return;
+    final leave = await _mayLeave();
+    if (!mounted || widget.initialPlace != next) return;
+    if (!leave) {
       _written = _place;
       openLocation(context, locationOf(_place), replace: true);
       return;
     }
-    if (!mounted) return;
     _written = next;
     setState(() {
       _place = const Place.floor();

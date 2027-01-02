@@ -364,6 +364,67 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a review address left waiting at the guard does not win over a newer one',
+    (tester) async {
+      late ProjectModel edited;
+      final studio = await startStudio(
+        tester,
+        projectFor: (host, root) => edited = ProjectModel(
+          root: root,
+          name: 'marshal',
+          read: () async => ProjectSettingsVersion(
+            settings: ProjectSettings.fromJson({
+              'routing': {'profile': 'balanced'},
+              'mode': 'act',
+              'intake': {'repoId': 'repo-1'},
+              'factoryDefaults': {'targetBranch': 'main', 'maxRounds': 3},
+            }),
+            etag: 'v1',
+          ),
+          write: (next, etag) async =>
+              ProjectSettingsVersion(settings: next, etag: 'v2'),
+        ),
+      );
+      const projectPlace = Place(
+        PlaceKind.project,
+        host: 'local',
+        id: '/home/u/marshal',
+      );
+      await openStudio(tester, studio, place: projectPlace);
+      await tester.runAsync(() => edited.load());
+      await tester.pump();
+      edited.setRounds('7');
+      await tester.pump();
+      expect(edited.hasUnsavedEdits, isTrue);
+
+      // The review address asks the guard, and waits for the answer.
+      await tester.binding.handlePushRoute('/review/local/wo-1');
+      await settle(tester);
+      expect(find.text('Leave without saving?'), findsOneWidget);
+
+      // A newer review address arrives while the question is still open, and
+      // asks its own question above it.
+      await tester.binding.handlePushRoute('/review/local/wo-2');
+      await settle(tester);
+      expect(find.text('Leave without saving?'), findsNWidgets(2));
+
+      // The newer address keeps the person editing: it puts the page's own
+      // address back on the router. The question the first address asked is
+      // still open, and answering it now adopts nothing: the first address is
+      // no longer the one the router names.
+      await tester.tap(find.text('Keep editing').last);
+      await settle(tester);
+      await tester.tap(find.text('Discard the edit').last);
+      await settle(tester);
+
+      expect(find.byType(Sheet), findsNothing);
+      expect(find.byType(FloorScreen), findsNothing);
+      expect(find.text('Defaults'), findsOneWidget);
+      expect(studio.address, formatPlace(projectPlace));
+    },
+  );
+
   testWidgets('going back to the page\'s address closes the review', (
     tester,
   ) async {

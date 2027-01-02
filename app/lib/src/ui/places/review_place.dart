@@ -212,9 +212,9 @@ class _ReviewPlaceState extends State<ReviewPlace> {
     final shown = at >= 0;
     final position = at + 1;
     final count = shown ? waiting.length : 0;
-    final key = draft == null || at < 0
+    final key = !shown
         ? 'none'
-        : '${draft.host}/${draft.id}/$position/$count/'
+        : '${waiting[at].host}/${waiting[at].id}/$position/$count/'
               '${waiting.map((each) => '${each.host}/${each.id}').join(',')}';
     if (key == _stepsKey) return;
     _stepsKey = key;

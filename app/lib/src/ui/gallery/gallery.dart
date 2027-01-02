@@ -2638,7 +2638,11 @@ class _GalleryState extends State<Gallery> {
             mark: Status.running,
             count: 2,
             menu: const [
-              MenuChoice('Project page', 'Open the project', onSelect: null),
+              MenuChoice(
+                'Agent',
+                'Open this project’s last agent, or start one',
+                onSelect: null,
+              ),
             ],
             menuTooltip: 'Project actions',
             onTap: () {},

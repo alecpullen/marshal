@@ -12,7 +12,13 @@ import '../../support/studio_app.dart';
 /// and places, the projects, and the hosts at its foot; the rail between
 /// `Layout.narrow` and `Layout.medium`.
 void main() {
-  Widget sidebarAt(Place place) => EmberApp(
+  Widget sidebarAt(
+    Place place, {
+    void Function(Place)? onSelect,
+    void Function(Place)? onOpenProjectPage,
+    bool projectsOnly = false,
+    bool column = false,
+  }) => EmberApp(
     brightness: Brightness.light,
     home: SizedBox(
       height: 700,
@@ -23,11 +29,20 @@ void main() {
           hosts: shellHosts,
           place: place,
           now: shellNow,
-          onSelect: (_) {},
+          onSelect: onSelect ?? (_) {},
+          onOpenProjectPage: onOpenProjectPage,
+          projectsOnly: projectsOnly,
+          column: column,
         ),
       ),
     ),
   );
+
+  Future<void> windowAt(WidgetTester tester, double width) async {
+    tester.view.physicalSize = Size(width, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+  }
 
   testWidgets('the current place is selected', (tester) async {
     tester.view.physicalSize = const Size(1440, 900);
@@ -82,6 +97,160 @@ void main() {
     );
   });
 
+  testWidgets('a press on a project opens its page', (tester) async {
+    final opened = <Place>[];
+    final selected = <Place>[];
+    await tester.pumpWidget(
+      sidebarAt(
+        const Place.floor(),
+        onSelect: selected.add,
+        onOpenProjectPage: opened.add,
+      ),
+    );
+
+    await tester.tap(find.widgetWithText(NavRow, 'marshal'));
+    await tester.pump();
+
+    expect(opened, [const Place.project(id: '/home/u/marshal')]);
+    expect(selected, isEmpty);
+  });
+
+  testWidgets('a second press on a project opens its page again', (
+    tester,
+  ) async {
+    final opened = <Place>[];
+    await tester.pumpWidget(
+      sidebarAt(const Place.floor(), onOpenProjectPage: opened.add),
+    );
+
+    await tester.tap(find.widgetWithText(NavRow, 'marshal'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(NavRow, 'marshal'));
+    await tester.pump();
+
+    expect(opened, [
+      const Place.project(id: '/home/u/marshal'),
+      const Place.project(id: '/home/u/marshal'),
+    ]);
+  });
+
+  testWidgets('a project row is filled only on its own page', (tester) async {
+    NavRow rowOf(String label) => tester
+        .widgetList<NavRow>(find.byType(NavRow))
+        .firstWhere((row) => row.label == label);
+
+    await tester.pumpWidget(
+      sidebarAt(const Place.project(id: '/home/u/marshal')),
+    );
+    expect(rowOf('marshal').selected, isTrue);
+    expect(rowOf('acme/widgets').selected, isFalse);
+
+    await tester.pumpWidget(sidebarAt(const Place.floor()));
+    expect(rowOf('marshal').selected, isFalse);
+    expect(rowOf('acme/widgets').selected, isFalse);
+  });
+
+  testWidgets('a project row’s menu offers its agent alone', (tester) async {
+    await tester.pumpWidget(sidebarAt(const Place.floor()));
+
+    final row = tester
+        .widgetList<NavRow>(find.byType(NavRow))
+        .firstWhere((row) => row.label == 'marshal');
+    expect(row.menu!.map((choice) => choice.name), ['Agent']);
+  });
+
+  testWidgets('through the shell, a press reaches the project page and not '
+      'its agent', (tester) async {
+    await windowAt(tester, 1440);
+    final selected = <Place>[];
+    final agents = <String>[];
+    const place = Place.now();
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: Shell(
+          nav: shellNavFor(place),
+          hosts: shellHosts,
+          place: place,
+          now: shellNow,
+          onSelect: selected.add,
+          onOpenProject: (project, {host}) => agents.add(project),
+          content: (_) => const SizedBox(),
+        ),
+      ),
+    );
+
+    await tester.tap(find.widgetWithText(NavRow, 'marshal'));
+    await tester.pump();
+
+    expect(selected, hasLength(1));
+    expect(selected.single.kind, PlaceKind.project);
+    expect(selected.single.id, '/home/u/marshal');
+    expect(selected.single.conversation, isFalse);
+    expect(agents, isEmpty);
+  });
+
+  testWidgets('on a phone, a project’s name opens its page', (tester) async {
+    final opened = <Place>[];
+    final selected = <Place>[];
+    await tester.pumpWidget(
+      sidebarAt(
+        const Place(PlaceKind.chats),
+        onSelect: selected.add,
+        onOpenProjectPage: opened.add,
+        projectsOnly: true,
+      ),
+    );
+
+    await tester.tap(find.widgetWithText(NavRow, 'marshal'));
+    await tester.pump();
+
+    expect(opened, [const Place.project(id: '/home/u/marshal')]);
+    expect(selected, isEmpty);
+  });
+
+  testWidgets('on a phone, a project’s chevron folds it and opens nothing', (
+    tester,
+  ) async {
+    final opened = <Place>[];
+    final selected = <Place>[];
+    await tester.pumpWidget(
+      sidebarAt(
+        const Place(PlaceKind.chats),
+        onSelect: selected.add,
+        onOpenProjectPage: opened.add,
+        projectsOnly: true,
+      ),
+    );
+
+    await tester.tap(find.byTooltip('Hide its agents').first);
+    await tester.pump();
+
+    expect(opened, isEmpty);
+    expect(selected, isEmpty);
+    expect(find.byTooltip('Show its agents'), findsWidgets);
+  });
+
+  testWidgets('in the wide Agents column, a project’s name still opens its '
+      'agent', (tester) async {
+    final opened = <Place>[];
+    final selected = <Place>[];
+    await tester.pumpWidget(
+      sidebarAt(
+        const Place(PlaceKind.chats),
+        onSelect: selected.add,
+        onOpenProjectPage: opened.add,
+        column: true,
+      ),
+    );
+
+    await tester.tap(find.widgetWithText(NavRow, 'marshal'));
+    await tester.pump();
+
+    expect(opened, isEmpty);
+    expect(selected, [const Place(PlaceKind.project, id: '/home/u/marshal')]);
+  });
+
   testWidgets('below medium it is the rail', (tester) async {
     tester.view.physicalSize = const Size(900, 900);
     tester.view.devicePixelRatio = 1;
@@ -121,12 +290,6 @@ void main() {
         content: (_) => const SizedBox(),
       ),
     );
-  }
-
-  Future<void> windowAt(WidgetTester tester, double width) async {
-    tester.view.physicalSize = Size(width, 900);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
   }
 
   testWidgets('a wide window boots with the labelled sidebar', (tester) async {

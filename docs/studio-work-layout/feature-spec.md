@@ -62,9 +62,8 @@ The sidebar also kept parts of the old one that D5 replaced.
   labelled sidebar and opens the command palette. The top bar's own search goes, and so
   does the top bar itself on a place whose header already has its contents.
 - **S3.** *Projects* lists each project with its open item count, and no threads. A
-  project's row filters Now and Work to it, a second press clears the filter, and the
-  filter is shown in the header of the filtered page. The project's own page and its
-  conversation stay reachable from the row's menu. The plus stays.
+  project's row opens the project's own page, and its menu opens its agent
+  (`docs/studio-sidebar-project/feature-spec.md`). The plus stays.
 - **S4.** *Hosts* are at the foot, each with its dot and its lanes in use ("3/4") from
   the same source as Work's header. An unreachable host is red and says for how long. A
   host whose lanes are not known says its reachability in words, never a made-up count.

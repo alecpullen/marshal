@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -460,7 +461,7 @@ void main() {
       'url': 'github.com/acme/$id',
       'ownerId': 'o',
       'forge': 'github',
-      if (credRef != null) 'credRef': credRef,
+      'credRef': ?credRef,
     };
 
     const credentialsJson = '[{"id":"tok","kind":"pat","set":true}]';
@@ -470,13 +471,19 @@ void main() {
     Future<(ConnectionsModel, FakeBridge, ProviderUsageModel)> heldModel({
       required String repos,
       bool holdCredentials = false,
+      String? models,
+      ProviderUsageModel? usage,
     }) async {
       HttpOverrides.global = null;
       final box = await socketBridge();
       final bridge = box.bridge;
       bridge
         ..reply('GET', '/api/repos', FakeReply(200, body: repos))
-        ..reply('GET', '/api/models', FakeReply(200, body: _modelsJson()));
+        ..reply(
+          'GET',
+          '/api/models',
+          FakeReply(200, body: models ?? _modelsJson()),
+        );
       if (holdCredentials) {
         bridge
           ..reply(
@@ -500,15 +507,15 @@ void main() {
           FakeReply(200, body: credentialsJson),
         );
       }
-      final usage = ProviderUsageModel.fixture(now: () => now);
-      addTearDown(usage.dispose);
+      final usageModel = usage ?? ProviderUsageModel.fixture(now: () => now);
+      addTearDown(usageModel.dispose);
       final model = ConnectionsModel(
         BridgeClient(box.transport),
         host: 'local',
-        usage: usage,
+        usage: usageModel,
       );
       addTearDown(model.dispose);
-      return (model, bridge, usage);
+      return (model, bridge, usageModel);
     }
 
     Future<void> waitForCredentials(FakeBridge bridge, int count) async {
@@ -521,6 +528,52 @@ void main() {
       }
       fail('the credentials request never reached the bridge');
     }
+
+    test('a usage reading after a whole read rebuilds the rows', () async {
+      final json = jsonDecode(_modelsJson()) as Map<String, dynamic>;
+      (json['providers'] as Map<String, dynamic>)['opencode-go'] = {
+        'type': 'opencode-go',
+        'baseUrl': 'https://opencode.ai',
+        'toolCalling': true,
+        'hasKey': true,
+        'keySource': 'config',
+      };
+      final heldUsage = _HeldUsage();
+      final usage = ProviderUsageModel(
+        clientFor: (_) => BridgeClient(heldUsage),
+        allHosts: () => const ['local'],
+        now: () => now,
+        timer: (every, _) => Timer(every, () {}),
+      );
+      final (model, _, _) = await heldModel(
+        repos: jsonEncode([repoJson('acme', credRef: 'tok')]),
+        models: jsonEncode(json),
+        usage: usage,
+      );
+      await model.load();
+      final before = model.items.firstWhere((c) => c.id == 'opencode-go');
+      expect(before.windows, isEmpty);
+
+      heldUsage.release({
+        'providers': [
+          {
+            'provider': 'opencode-go',
+            'plan': 'Pro',
+            'observedAt': now
+                .subtract(const Duration(minutes: 4))
+                .toIso8601String(),
+            'windows': [
+              {'label': 'week', 'used': 0.94},
+            ],
+          },
+        ],
+      });
+      await pumpEventQueue();
+
+      final after = model.items.firstWhere((c) => c.id == 'opencode-go');
+      expect(after.windows, hasLength(1));
+      expect(after.usageAge, '4m');
+    });
 
     test('a usage reading during the first load draws no rows', () async {
       final (model, bridge, usage) = await heldModel(
@@ -876,6 +929,20 @@ class _LostCreate implements Transport {
     }
     return Response(status: 404, body: jsonEncode({'error': 'no route $key'}));
   }
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
+}
+
+/// A usage route whose answer is held until the test releases it.
+class _HeldUsage implements Transport {
+  final _answer = Completer<Response>();
+
+  void release(Map<String, Object?> body) =>
+      _answer.complete(Response(status: 200, body: jsonEncode(body)));
+
+  @override
+  Future<Response> send(Request request) => _answer.future;
 
   @override
   Stream<String> lines(Request request) => const Stream.empty();

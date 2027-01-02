@@ -568,7 +568,10 @@ class ConnectionsModel extends SectionModel<Connection> {
   @override
   Future<List<Connection>> fetch() async {
     final client = _client;
-    if (client == null) return _connections();
+    if (client == null) {
+      _read = true;
+      return _connections();
+    }
     final repos = await client.repos();
     final credentials = await client.credentials();
     final config = await client.models();

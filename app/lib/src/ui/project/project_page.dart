@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/scheduler.dart';
+
 import '../../model/age.dart';
 import '../../model/backlog_model.dart';
 import '../../model/drafts_model.dart' show DraftVersion;
@@ -231,6 +233,9 @@ class _ProjectPageState extends State<ProjectPage> {
     unawaited(widget.model.loadRuns());
     widget.access?.addListener(_changed);
     unawaited(widget.access?.load() ?? Future<void>.value());
+    // The Backlog tab's count is the page's to draw, so the page hears the
+    // backlog's read land: the tab that started it only rebuilds itself.
+    widget.backlog?.addListener(_changed);
   }
 
   @override
@@ -243,6 +248,10 @@ class _ProjectPageState extends State<ProjectPage> {
       oldWidget.access?.removeListener(_changed);
       widget.access?.addListener(_changed);
       unawaited(widget.access?.load() ?? Future<void>.value());
+    }
+    if (oldWidget.backlog != widget.backlog) {
+      oldWidget.backlog?.removeListener(_changed);
+      widget.backlog?.addListener(_changed);
     }
     // A project or host switch discards the old scope's search, results and
     // detail together with any reads still in flight, and closes the sheet an
@@ -260,13 +269,24 @@ class _ProjectPageState extends State<ProjectPage> {
     widget.guard?.unwatch(widget.model);
     widget.model.removeListener(_changed);
     widget.access?.removeListener(_changed);
+    widget.backlog?.removeListener(_changed);
     _closeRecall();
     _closeFriction();
     super.dispose();
   }
 
   void _changed() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    // A model may notify from a build — the Backlog tab starts its read in
+    // initState — so wait for the frame to end before marking the page dirty.
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+      return;
+    }
+    setState(() {});
   }
 
   @override

@@ -294,6 +294,36 @@ void main() {
       expect(backlog.loaded, isTrue);
       expect(backlogCount(tester), 0);
     });
+
+    testWidgets('the backlog number appears when the opened tab reads it', (
+      tester,
+    ) async {
+      final transport = _HeldBacklog();
+      final backlog = BacklogModel(
+        BridgeClient(transport),
+        projectRoot: '/home/u/alpha',
+        now: () => _now,
+      );
+      addTearDown(backlog.dispose);
+      await _pumpTall(
+        tester,
+        ProjectPage(model: _model(), backlog: backlog, now: _now),
+      );
+      await tester.pump();
+      expect(backlogCount(tester), isNull);
+
+      // Opening the tab starts the read; its answer is still held.
+      await tester.tap(find.text('Backlog'));
+      await tester.pump();
+      expect(backlog.loaded, isFalse);
+      expect(backlogCount(tester), isNull);
+
+      transport.release();
+      await tester.pumpAndSettle();
+
+      expect(backlog.loaded, isTrue);
+      expect(backlogCount(tester), 0);
+    });
   });
 
   testWidgets('the header New starts work in this project', (tester) async {
@@ -2137,6 +2167,21 @@ void main() {
     expect(find.text('Removed alpha from the Studio.'), findsOneWidget);
     expect(tester.widget<Shell>(find.byType(Shell)).place, const Place.floor());
   });
+}
+
+/// A bridge whose backlog answer stays held until the test releases it.
+class _HeldBacklog implements Transport {
+  final _answer = Completer<Response>();
+
+  void release() => _answer.complete(
+    Response(status: 200, body: jsonEncode({'entries': <Object?>[]})),
+  );
+
+  @override
+  Future<Response> send(Request request) => _answer.future;
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
 }
 
 /// A bridge with an empty backlog: the list the tab's count is read from.

@@ -138,9 +138,12 @@ void main() {
 
     expect(
       ask.title,
-      'The work is ready and merges after \u201cThe base\u201d (8daf8119)',
+      'It is built on \u201cThe base\u201d, which has not merged yet',
     );
-    expect(ask.body, contains('moves onto main by itself'));
+    expect(
+      ask.body,
+      'That one is ready too. Merge stack merges them in order.',
+    );
     // The ready stack of two merges with one press: *Merge stack (2)* is the
     // card's one primary, in place of the merge that cannot be pressed and
     // the button that opens the need (factory-merge-stack M11).

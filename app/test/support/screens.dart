@@ -7205,6 +7205,14 @@ final screens = <ScreenCase>[
     },
   ),
   ScreenCase(
+    name: 'work item · ready, built on a ready item',
+    ready: () => _stackItemScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _stackItemScreen(screenState: kind),
+    },
+  ),
+  ScreenCase(
     name: 'work item · the bottom of a stack',
     ready: () => _stackItemScreen(state: 'bottom'),
     states: {
@@ -12802,7 +12810,11 @@ Widget _stackedFinish({StateKind? state, bool retargeting = false}) =>
               kind: 'target',
             )
           : _stackOf([_needID]),
-      items: [_needItem(state: retargeting ? 'closed' : 'ready')],
+      items: [
+        // The need is not ready yet, so the item waits on it with the longer
+        // card; both ready is the ready stack fixture above.
+        _needItem(state: retargeting ? 'closed' : 'implementing'),
+      ],
       openItem: true,
     );
 

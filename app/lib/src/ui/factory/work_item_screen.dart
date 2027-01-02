@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+
 import '../../model/age.dart';
 import '../../model/factory_priority.dart';
 import '../../model/factory_store.dart';
@@ -1309,7 +1311,7 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
             children: [
               if (back != null) BackLink(back.label, onTap: back.onBack!),
               const Spacer(),
-              if (!discarded && actions.more.isNotEmpty)
+              if (actions.more.isNotEmpty)
                 Menu(
                   choices: actions.more,
                   anchor: (context, toggle) => IconBtn(
@@ -1772,7 +1774,6 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
         ),
       if (item.checks.isNotEmpty)
         Property('Checks', checks.words, tone: checks.tone),
-      if (item.branch.isNotEmpty) Property('Branch', item.branch, mono: true),
       if (usage != null &&
           (usage.kind == FactoryUsageKind.ready ||
               usage.kind == FactoryUsageKind.stale))
@@ -1803,7 +1804,6 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           ? _overviewProperties(context, item)
           : [
               Property('Rounds', _roundsValue(item)),
-              Property('Branch', item.branch, mono: true),
               if (item.checks.isNotEmpty)
                 Property('Checks', checks.words, tone: checks.tone),
               if (startedAt != null)
@@ -1911,73 +1911,93 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
           onSelect: refused == null ? onSelect : null,
         );
     final holds = widget.holds;
+    final copy = <MenuChoice>[
+      MenuChoice(
+        'Copy ID',
+        "The item's full ID",
+        onSelect: () =>
+            unawaited(Clipboard.setData(ClipboardData(text: item.id))),
+      ),
+      if (item.branch.trim().isNotEmpty)
+        MenuChoice(
+          'Copy branch name',
+          item.branch,
+          onSelect: () =>
+              unawaited(Clipboard.setData(ClipboardData(text: item.branch))),
+        ),
+    ];
     final more = <MenuChoice>[
-      if (holds != null && item.canHold)
-        MenuChoice(
-          holdLabel,
-          holdTip,
-          onSelect: () => unawaited(
-            showHoldSheet(context, HoldAsk.take, [holds], now: () => _now),
-          ),
-        ),
-      if (widget.onSoftStart != null && item.canSoftStart)
-        choice(
-          softStartLabel,
-          softStartNote,
-          () => unawaited(widget.onSoftStart!()),
-        ),
-      if (widget.onSetEdges != null)
-        choice(
-          'Set needs',
-          'What this order needs, and what it may not run alongside',
-          widget.onSetEdges!,
-        ),
-      if (widget.onAskMarshal != null)
-        MenuChoice(
-          'Ask Marshal',
-          'Talk about this item; nothing is sent until you do',
-          onSelect: widget.onAskMarshal!,
-        ),
-      if (widget.onMove case final move?)
-        for (final target in widget.moveTargets)
+      if (item.state != 'discarded') ...[
+        if (holds != null && item.canHold)
           MenuChoice(
-            'Move to $target',
-            'Moves the item to $target between rounds',
-            onSelect: () => move(target),
+            holdLabel,
+            holdTip,
+            onSelect: () => unawaited(
+              showHoldSheet(context, HoldAsk.take, [holds], now: () => _now),
+            ),
           ),
-      // The ready box stands for the completion card, so what the header does
-      // not take from it is offered here.
-      if (_readyStands(item))
-        for (final action in _asks.allActions(context).skip(lifted.length))
+        if (widget.onSoftStart != null && item.canSoftStart)
+          choice(
+            softStartLabel,
+            softStartNote,
+            () => unawaited(widget.onSoftStart!()),
+          ),
+        if (widget.onSetEdges != null)
+          choice(
+            'Set needs',
+            'What this order needs, and what it may not run alongside',
+            widget.onSetEdges!,
+          ),
+        if (widget.onAskMarshal != null)
           MenuChoice(
-            action.label,
-            action.note ?? 'Sends the work back instead of finishing it',
-            onSelect: action.onTap,
+            'Ask Marshal',
+            'Talk about this item; nothing is sent until you do',
+            onSelect: widget.onAskMarshal!,
           ),
-      if (item.activity.isNotEmpty)
-        MenuChoice(
-          'Activity',
-          'Everything that happened to this item',
-          onSelect: () => unawaited(_showAllActivity()),
-        ),
-      if (widget.onOpenAudit != null)
-        MenuChoice(
-          'Changes to this item',
-          'What changed about it, read from the log',
-          onSelect: widget.onOpenAudit!,
-        ),
-      if (widget.onStop != null)
-        choice(
-          'Stop the work',
-          'It keeps what it produced',
-          () => _confirmStop(context),
-        ),
-      if (widget.onDiscard != null && item.state == 'draft')
-        choice(
-          discardDraftLabel,
-          discardDraftTip,
-          () => _confirmDiscard(context),
-        ),
+        if (widget.onMove case final move?)
+          for (final target in widget.moveTargets)
+            MenuChoice(
+              'Move to $target',
+              'Moves the item to $target between rounds',
+              onSelect: () => move(target),
+            ),
+        // The ready box stands for the completion card, so what the header
+        // does not take from it is offered here.
+        if (_readyStands(item))
+          for (final action in _asks.allActions(context).skip(lifted.length))
+            MenuChoice(
+              action.label,
+              action.note ?? 'Sends the work back instead of finishing it',
+              onSelect: action.onTap,
+            ),
+        if (item.activity.isNotEmpty)
+          MenuChoice(
+            'Activity',
+            'Everything that happened to this item',
+            onSelect: () => unawaited(_showAllActivity()),
+          ),
+        if (widget.onOpenAudit != null)
+          MenuChoice(
+            'Changes to this item',
+            'What changed about it, read from the log',
+            onSelect: widget.onOpenAudit!,
+          ),
+      ],
+      ...copy,
+      if (item.state != 'discarded') ...[
+        if (widget.onStop != null)
+          choice(
+            'Stop the work',
+            'It keeps what it produced',
+            () => _confirmStop(context),
+          ),
+        if (widget.onDiscard != null && item.state == 'draft')
+          choice(
+            discardDraftLabel,
+            discardDraftTip,
+            () => _confirmDiscard(context),
+          ),
+      ],
     ];
     return (primary: headerAction(0), secondary: headerAction(1), more: more);
   }
@@ -2018,14 +2038,13 @@ class _WorkItemScreenState extends State<WorkItemScreen> {
     final spend = hasUsage ? usage.totalValue.split(' · ').first.trim() : null;
     return WorkItemHeader(
       project: projectName(item.projectRoot),
-      id: item.id,
       onOpenWork: widget.onOpenWork,
       title: item.title,
       status: status,
       chip: _chip(item, status, discarded: discarded),
       primary: discarded ? null : actions.primary,
       secondary: discarded ? null : actions.secondary,
-      more: discarded ? const [] : actions.more,
+      more: actions.more,
       meta: WorkItemMeta(
         stage: StageMarker(
           stages: 5,

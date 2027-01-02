@@ -167,6 +167,9 @@ func TestOverviewGoal(t *testing.T) {
 		{"plain label", "Goal: Do it well.\n\n## Task 1: One\n", "Do it well."},
 		{"three lines", "**Goal.** One line\nand two lines\nand three lines.\n\n## Task 1: One\n", "One line and two lines and three lines."},
 		{"goal heading", "# Plan\n\n## Goal\n\nUnder the heading.\n\n## Task 1: One\n", "Under the heading."},
+		{"labels on the next lines", "**Goal:** One thing.\n**Spec:** `a.md`\n**Needs:** none", "One thing."},
+		{"a goal over two lines before a label", "**Goal:** One thing\nand another.\n**Spec:** `a.md`\n", "One thing and another."},
+		{"bold words inside the goal", "**Goal:** One thing\n**Only** this stays.\n**Spec:** `a.md`\n", "One thing **Only** this stays."},
 		{"none", "## Task 1: One\n", ""},
 	}
 	for _, tc := range cases {

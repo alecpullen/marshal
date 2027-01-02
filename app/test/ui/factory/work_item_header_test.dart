@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/work_item_model.dart'
@@ -10,26 +9,10 @@ import 'package:marshal_app/src/ui/kit/kit.dart';
 import '../../model/support.dart';
 import '../../support/kit.dart';
 
-/// The work-item page's header (D11): a breadcrumb that copies its id, a title
-/// row with at most two buttons and `⋯`, and one meta line.
+/// The work-item page's header (D11): a breadcrumb, a title row with at most
+/// two buttons and `⋯`, and one meta line.
 void main() {
   final now = DateTime.utc(2026, 11, 17, 12);
-  String? clipboard;
-
-  void captureClipboard() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-          if (call.method == 'Clipboard.setData') {
-            clipboard = (call.arguments as Map)['text'] as String?;
-          }
-          return null;
-        });
-    addTearDown(() {
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(SystemChannels.platform, null);
-      clipboard = null;
-    });
-  }
 
   WorkItemMeta metaOf({
     String stageWords = 'Implement · round 1 of 3',
@@ -58,7 +41,6 @@ void main() {
     WorkItemMeta? meta,
   }) => WorkItemHeader(
     project: 'marshal',
-    id: 'fa-1f3e',
     title: 'Restack after the rebase',
     status: Status.failed,
     chip: 'Stopped',
@@ -68,20 +50,14 @@ void main() {
     meta: meta ?? metaOf(),
   );
 
-  testWidgets('the id copies', (tester) async {
-    captureClipboard();
+  testWidgets('the breadcrumb names the project and Work, not the item id', (
+    tester,
+  ) async {
     await pumpKit(tester, header(), width: 900, height: 400);
 
-    final id = find.text('fa-1f3e');
-    expect(id, findsOneWidget);
-    expect(
-      hasTip(tester, id, 'Copy id'),
-      isTrue,
-      reason: 'the id says what tapping it does',
-    );
-    await tester.tap(id);
-    await tester.pump();
-    expect(clipboard, 'fa-1f3e');
+    expect(find.text('marshal'), findsOneWidget);
+    expect(find.text('Work'), findsOneWidget);
+    expect(find.text('fa-1f3e'), findsNothing);
   });
 
   testWidgets('at most two buttons sit in the title row', (tester) async {

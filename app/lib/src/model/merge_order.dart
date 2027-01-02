@@ -53,6 +53,12 @@ class MergeOrderNeed {
       ? shortID
       : '\u201c$title\u201d ($shortID)';
 
+  /// The title alone in quotation marks, or the short ID when it is not
+  /// loaded.
+  String get name => title.isEmpty || title == id || title == shortID
+      ? shortID
+      : '\u201c$title\u201d';
+
   @override
   bool operator ==(Object other) =>
       other is MergeOrderNeed && other.id == id && other.title == title;
@@ -126,6 +132,20 @@ class MergeOrder {
           'first. It moves onto $targetBranch by itself once '
           '${needs.length == 1 ? 'that merge lands' : 'those merges land'}.',
   };
+}
+
+/// The title of a ready item's card when everything under it is ready too.
+String stackReadyTitle(MergeOrder order) {
+  final names = _andList([for (final need in order.needs) need.name]);
+  final one = order.needs.length == 1;
+  return 'It is built on $names, which ${one ? 'has' : 'have'} not merged yet';
+}
+
+/// The sentence under [stackReadyTitle].
+String stackReadyBody(MergeOrder order) {
+  final one = order.needs.length == 1;
+  return '${one ? 'That one is' : 'Those are'} ready too. '
+      'Merge stack merges them in order.';
 }
 
 /// What comes before [item]'s merge, read from the item and the items the

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/attention.dart' show AskScope, AskSource;
@@ -7,10 +8,12 @@ import 'package:marshal_app/src/model/factory_priority.dart';
 import 'package:marshal_app/src/model/inbox_model.dart' as model;
 import 'package:marshal_app/src/model/parked_transcript_store.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
+import 'package:marshal_app/src/model/stack_merge.dart';
 import 'package:marshal_app/src/model/work_item_model.dart';
 import 'package:marshal_app/src/ui/factory/agents_tab.dart';
 import 'package:marshal_app/src/ui/factory/overview_sections.dart';
 import 'package:marshal_app/src/ui/factory/plan_change_card.dart';
+import 'package:marshal_app/src/ui/factory/work_item_header.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/floor/parked_transcript_body.dart';
 import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
@@ -112,6 +115,7 @@ void main() {
     String? Function(String threadID)? planChangeThreadTitle,
     void Function(String threadID)? onOpenPlanChangeThread,
     String? insideThreadID,
+    StackMergeModel Function(String itemID)? stackMergeFor,
   }) => WorkItemScreen(
     item: WorkItemView.of(
       'strix',
@@ -121,6 +125,7 @@ void main() {
       now: now,
     ),
     state: state,
+    stackMergeFor: stackMergeFor,
     now: now,
     changes: changes,
     pulls: pulls,
@@ -181,7 +186,12 @@ void main() {
         height: 2400,
       );
 
-      expect(find.byType(Menu), findsNothing, reason: state);
+      expect(find.byType(Menu), findsOneWidget, reason: state);
+      expect(
+        find.widgetWithText(Btn, 'Urgent'),
+        findsNothing,
+        reason: 'the priority is a read-only fact in state $state',
+      );
       expect(
         find.text('Urgent'),
         findsOneWidget,
@@ -784,5 +794,147 @@ void main() {
     rebuild(() => review = overviewReviewFixture(skipIfClean: true));
     await tester.pump();
     expect(tester.widget<Toggle>(find.byType(Toggle)).value, isTrue);
+  });
+
+  Future<void> openMenu(WidgetTester tester) async {
+    await tester.tap(find.byTooltip('More actions'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('the page does not show the item\u2019s ID or branch', (
+    tester,
+  ) async {
+    for (final width in [1440.0, 390.0]) {
+      await pumpKit(tester, screen(item()), width: width, height: 2400);
+      expect(find.text('wo-item'), findsNothing, reason: '$width');
+      expect(find.text('factory/wo-item'), findsNothing, reason: '$width');
+      expect(find.text('Branch'), findsNothing, reason: '$width');
+    }
+  });
+
+  testWidgets('the menu copies the ID', (tester) async {
+    await pumpKit(tester, screen(item()), width: 1440, height: 2400);
+    String? captured;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        captured = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await openMenu(tester);
+    expect(find.text("The item's full ID"), findsOneWidget);
+    await tester.tap(find.text('Copy ID'));
+    await tester.pumpAndSettle();
+    expect(captured, 'wo-item');
+  });
+
+  testWidgets('the menu copies the branch name', (tester) async {
+    await pumpKit(tester, screen(item()), width: 1440, height: 2400);
+    String? captured;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        captured = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await openMenu(tester);
+    expect(find.text('factory/wo-item'), findsOneWidget);
+    await tester.tap(find.text('Copy branch name'));
+    await tester.pumpAndSettle();
+    expect(captured, 'factory/wo-item');
+  });
+
+  testWidgets('a discarded item still offers Copy ID', (tester) async {
+    await pumpKit(
+      tester,
+      screen(item(state: 'discarded')),
+      width: 1440,
+      height: 2400,
+    );
+    String? captured;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        captured = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await openMenu(tester);
+    expect(find.text('Copy ID'), findsOneWidget);
+    expect(find.text('Copy branch name'), findsOneWidget);
+    expect(find.text('Activity'), findsNothing);
+    expect(find.text('Stop the work'), findsNothing);
+    await tester.tap(find.text('Copy ID'));
+    await tester.pumpAndSettle();
+    expect(captured, 'wo-item');
+  });
+
+  testWidgets('the header has no button while the stack card has them', (
+    tester,
+  ) async {
+    const baseID = 'bbbbbbbb0b1c2d3e4f5061728394a5b';
+    final base = factoryItem(
+      id: baseID,
+      title: 'The base',
+      state: 'ready',
+      project: '/home/u/marshal',
+      prs: [factoryPR(number: 16)],
+    );
+    final top = factoryItem(
+      id: 'aaaaaaaa0b1c2d3e4f5061728394a5b',
+      title: 'The top',
+      state: 'ready',
+      project: '/home/u/marshal',
+      needs: [baseID],
+      stack: FactoryStack.fromJson({
+        'baseBranch': 'marshal/factory/bbbbbbbb',
+        'kind': 'need',
+        'state': 'stacked',
+        'needs': [
+          {'itemId': baseID, 'headSha': 'head-$baseID', 'merged': false},
+        ],
+      }),
+      prs: [factoryPR(number: 17, baseRef: 'marshal/factory/bbbbbbbb')],
+    );
+    await pumpKit(
+      tester,
+      screen(
+        top,
+        items: [base, top],
+        onOpenItem: (_) {},
+        stackMergeFor: (id) => StackMergeModel(
+          itemID: id,
+          initialPreview: const FactoryStackPreview(rows: []),
+          preview: (_) async => const FactoryStackPreview(rows: []),
+          merge: (_) async =>
+              const FactoryStackMergeAnswer(id: 'stack-1', items: []),
+        ),
+      ),
+      width: 1440,
+      height: 2400,
+    );
+
+    expect(
+      find.descendant(
+        of: find.byType(WorkItemHeader),
+        matching: find.byType(Btn),
+      ),
+      findsNothing,
+    );
+    expect(find.widgetWithText(Btn, 'Merge stack (2)'), findsOneWidget);
   });
 }

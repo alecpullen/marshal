@@ -1259,7 +1259,9 @@ inside another whose bar shows is wrapped in `PageBarScope.muted`.
 A place's facts show only while nothing is open in it; with something open, the
 path names it ("Work / Restack after the rebase") and only its facts show. A
 list's own controls stay at the head of the list. A page's content header (a
-work item's title, chip, stage line and buttons) stays in the page.
+work item's title, chip, stage line and buttons) stays in the page. The work
+item's ID and branch are not drawn on the page: the `⋯` menu offers *Copy ID*
+and *Copy branch name* instead.
 
 Room is measured in the text's own units, and the bar's parts give way in this
 order: facts, the name beside the mark, today's spend beside a provider warning

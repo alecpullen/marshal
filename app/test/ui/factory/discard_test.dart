@@ -58,14 +58,16 @@ void main() {
     expect(find.text(discardDraftLabel), findsOneWidget);
 
     // The same wiring on an item that has left draft: no discard, because only
-    // a draft that was never approved can be thrown away (spec 1 D1).
+    // a draft that was never approved can be thrown away (spec 1 D1). The menu
+    // stays, for the item's ID and branch, but holds no discard.
     await pump(
       tester,
       factoryItem(id: 'item-2', state: 'implementing'),
       onDiscard: (_, _) => calls++,
     );
-    // No action is left in the header's menu, so it is not drawn at all.
-    expect(find.byTooltip('More actions'), findsNothing);
+    expect(find.byTooltip('More actions'), findsOneWidget);
+    expect(find.text(discardDraftLabel), findsNothing);
+    await openMore(tester);
     expect(find.text(discardDraftLabel), findsNothing);
     expect(calls, 0);
   });

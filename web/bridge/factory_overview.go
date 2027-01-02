@@ -5,11 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
 	"marshal/web/bridge/contract"
 )
+
+// factoryPlanLabel matches a line that starts one of a plan header's bold
+// labels: "**Spec:** …", "**Base commit.** …".
+var factoryPlanLabel = regexp.MustCompile(`^\*\*[A-Z][^*]{0,60}[.:]\*\*`)
 
 // factoryOverview works out the item's overview at now. live is the running
 // implementer's checkout, or nil. waiting and since are the queue's own answer
@@ -132,6 +137,9 @@ func factoryPlanGoal(plan string) string {
 			para = append(para, rest)
 		}
 		for j := i + 1; j < limit && strings.TrimSpace(lines[j]) != ""; j++ {
+			if factoryPlanLabel.MatchString(strings.TrimSpace(lines[j])) {
+				break
+			}
 			para = append(para, strings.TrimSpace(lines[j]))
 		}
 		if text := strings.Join(para, " "); text != "" {
@@ -152,6 +160,9 @@ func factoryPlanGoal(plan string) string {
 		}
 		var para []string
 		for ; j < limit && strings.TrimSpace(lines[j]) != ""; j++ {
+			if factoryPlanLabel.MatchString(strings.TrimSpace(lines[j])) {
+				break
+			}
 			para = append(para, strings.TrimSpace(lines[j]))
 		}
 		if text := strings.Join(para, " "); text != "" {

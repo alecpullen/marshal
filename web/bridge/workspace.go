@@ -1672,6 +1672,15 @@ func (w *Workspace) DeleteClient(id string) error {
 	// A delegation designation names one client, so it cannot outlive it:
 	// the project settings that named the deleted client are cleared in the
 	// same save rather than left pointing at nothing.
+	w.clearClientDelegationLocked(id)
+	return w.save()
+}
+
+// clearClientDelegationLocked clears every project's delegation designation
+// that names id. It runs under the workspace lock, from DeleteClient and from
+// DeleteClientsWhere, so a removed client never leaves a project pointing at
+// it.
+func (w *Workspace) clearClientDelegationLocked(id string) {
 	for root, ps := range w.projectSettings {
 		if ps.DesignatedMCPClientID != id {
 			continue
@@ -1680,7 +1689,28 @@ func (w *Workspace) DeleteClient(id string) error {
 		ps.PlannerDelegationEnabled = false
 		w.projectSettings[root] = ps
 	}
-	return w.save()
+}
+
+// DeleteClientsWhere removes every client drop answers true for, in one save,
+// and reports how many went. With none to remove it writes nothing. A
+// delegation that named a removed client is cleared as DeleteClient clears it.
+func (w *Workspace) DeleteClientsWhere(drop func(MCPClient) bool) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var removed []string
+	for id, c := range w.clients {
+		if drop(c) {
+			removed = append(removed, id)
+		}
+	}
+	if len(removed) == 0 {
+		return 0, nil
+	}
+	for _, id := range removed {
+		delete(w.clients, id)
+		w.clearClientDelegationLocked(id)
+	}
+	return len(removed), w.save()
 }
 
 func (w *Workspace) Client(id string) (MCPClient, bool) {

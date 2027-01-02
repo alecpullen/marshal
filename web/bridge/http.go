@@ -302,6 +302,11 @@ func NewServer(target any, args ...any) *Server {
 	if fleet != nil && fleet.stateDir != "" {
 		s.identities = newHostIdentities(filepath.Join(fleet.stateDir, hostIdentitySubpath))
 	}
+	// A record enrollment minted is only usable while its binding lives in this
+	// process's memory, so every prefixed record found at startup is dead.
+	if fleet != nil {
+		s.sweepMarshalClients(time.Now())
+	}
 	s.routes()
 	// The operator's own state — ordinary composer drafts, dismissals and recent
 	// destinations — is private state beside the coordinator's, and exists when

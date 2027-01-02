@@ -528,3 +528,164 @@ func TestTimesDropsExpiredAndStaleRecords(t *testing.T) {
 		}
 	})
 }
+
+// TestStartRemovesMarshalsOldClients proves every enrollment record found at
+// startup is dead, because its binding lived only in the previous process, and
+// a client a person registered is untouched.
+func TestStartRemovesMarshalsOldClients(t *testing.T) {
+	f := testFleet(t)
+	for _, id := range []string{marshalClientPrefix + "old1", marshalClientPrefix + "old2", "registered"} {
+		if err := f.ws.PutClient(MCPClient{ID: id, Name: id, OwnerID: DefaultOwnerID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s := NewServer(f)
+	clients := s.fleet.ws.Clients()
+	if len(clients) != 1 || clients[0].ID != "registered" {
+		t.Fatalf("clients after startup = %+v, want only the registered one", clients)
+	}
+}
+
+// TestIssuingKeepsTheNewClient proves the sweep that runs when a credential is
+// issued does not remove the record just minted.
+func TestIssuingKeepsTheNewClient(t *testing.T) {
+	fx := newMarshalEnrollFixture(t)
+	fx.agent("a1", fx.root, "s1", "", "")
+
+	code, out, body := fx.enroll(fx.root, "s1")
+	if code != http.StatusOK || out.State != marshalStateConnected || out.Token == "" {
+		t.Fatalf("enrolling: %d %+v (%s)", code, out, body)
+	}
+	if principal, ok := fx.principal(out.Token); !ok || !principal.Builtin {
+		t.Fatalf("the issued credential did not authenticate: %+v", principal)
+	}
+}
+
+// TestIssuingRemovesAnExpiredClient proves issuing a new credential removes an
+// enrollment record whose binding has lapsed.
+func TestIssuingRemovesAnExpiredClient(t *testing.T) {
+	fx := newMarshalEnrollFixture(t)
+	fx.agent("a1", fx.root, "s1", "", "")
+
+	expiredID := marshalClientPrefix + "expired"
+	if err := fx.s.fleet.ws.PutClient(MCPClient{
+		ID: expiredID, Name: "Marshal session old", OwnerID: DefaultOwnerID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expiredBinding := MarshalSessionBinding{
+		InstanceID: testMarshalSocket,
+		ProjectID:  fx.projectID,
+		SessionID:  "old",
+		Generation: marshalGeneration(testMarshalPID, testMarshalStarted),
+	}
+	fx.s.marshalEnroll.put(expiredID, expiredBinding, time.Now().Add(-time.Minute), time.Now().Add(-2*time.Hour))
+
+	code, out, body := fx.enroll(fx.root, "s1")
+	if code != http.StatusOK || out.State != marshalStateConnected {
+		t.Fatalf("enrolling: %d %+v (%s)", code, out, body)
+	}
+	if _, ok := fx.s.fleet.ws.Client(expiredID); ok {
+		t.Fatal("the expired client record survived issuing a new credential")
+	}
+	if principal, ok := fx.principal(out.Token); !ok || !principal.Builtin {
+		t.Fatalf("the new credential did not authenticate: %+v", principal)
+	}
+}
+
+// TestIssuingKeepsAnotherLiveClient proves issuing a new credential leaves
+// another live enrollment's record alone.
+func TestIssuingKeepsAnotherLiveClient(t *testing.T) {
+	fx := newMarshalEnrollFixture(t)
+	fx.agent("a1", fx.root, "s1", "", "")
+	fx.agent("a2", fx.root, "s2", "", "")
+
+	_, first, body := fx.enroll(fx.root, "s1")
+	if first.State != marshalStateConnected || first.Token == "" {
+		t.Fatalf("enrolling s1: %+v (%s)", first, body)
+	}
+	code, second, body := fx.enroll(fx.root, "s2")
+	if code != http.StatusOK || second.State != marshalStateConnected {
+		t.Fatalf("enrolling s2: %d %+v (%s)", code, second, body)
+	}
+	if got := len(fx.enrolledClients()); got != 2 {
+		t.Fatalf("live client records = %d, want 2", got)
+	}
+	if principal, ok := fx.principal(first.Token); !ok || !principal.Builtin {
+		t.Fatalf("the first live client did not authenticate: %+v", principal)
+	}
+	if principal, ok := fx.principal(second.Token); !ok || !principal.Builtin {
+		t.Fatalf("the second live client did not authenticate: %+v", principal)
+	}
+}
+
+// TestDeleteClientsWhereWritesNothingWhenNoneMatch proves a sweep that finds
+// nothing to remove does not rewrite the workspace file.
+func TestDeleteClientsWhereWritesNothingWhenNoneMatch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.json")
+	w := NewWorkspace(path)
+	if _, err := w.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.PutClient(MCPClient{ID: "c1", Name: "editor", OwnerID: DefaultOwnerID}); err != nil {
+		t.Fatal(err)
+	}
+	fixed := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(path, fixed, fixed); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := w.DeleteClientsWhere(func(MCPClient) bool { return false })
+	if err != nil || n != 0 {
+		t.Fatalf("DeleteClientsWhere = %d, %v; want 0, nil", n, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(fixed) {
+		t.Fatalf("the workspace was rewritten: modtime %v, want %v", info.ModTime(), fixed)
+	}
+	if _, ok := w.Client("c1"); !ok {
+		t.Fatal("the client went without matching")
+	}
+}
+
+// TestDeleteClientsWhereClearsDelegation proves a batch delete clears a
+// project's designation of a removed client and leaves everything else alone.
+func TestDeleteClientsWhereClearsDelegation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.json")
+	w := NewWorkspace(path)
+	if _, err := w.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.AddProject("/srv/app"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"c1", "c2"} {
+		if err := w.PutClient(MCPClient{ID: id, Name: id, OwnerID: DefaultOwnerID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.PutProjectSettings("/srv/app", ProjectSettings{
+		PlannerDelegationEnabled: true,
+		DesignatedMCPClientID:    "c1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := w.DeleteClientsWhere(func(c MCPClient) bool { return c.ID == "c1" })
+	if err != nil || n != 1 {
+		t.Fatalf("DeleteClientsWhere = %d, %v; want 1, nil", n, err)
+	}
+	if _, ok := w.Client("c1"); ok {
+		t.Fatal("c1 survived")
+	}
+	if _, ok := w.Client("c2"); !ok {
+		t.Fatal("c2 was removed")
+	}
+	if st := w.ProjectSettingsFor("/srv/app"); st.PlannerDelegationEnabled || st.DesignatedMCPClientID != "" {
+		t.Fatalf("a removed client kept its designation: %+v", st)
+	}
+}

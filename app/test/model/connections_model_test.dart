@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -452,6 +453,222 @@ void main() {
     });
   });
 
+  group('a whole read', () {
+    final now = DateTime.utc(2026, 12, 20, 10, 5);
+
+    Map<String, dynamic> repoJson(String id, {String? credRef}) => {
+      'id': id,
+      'url': 'github.com/acme/$id',
+      'ownerId': 'o',
+      'forge': 'github',
+      'credRef': ?credRef,
+    };
+
+    const credentialsJson = '[{"id":"tok","kind":"pat","set":true}]';
+
+    /// A model wired to a usage model, so a reading landing mid-load is what
+    /// the test can trigger.
+    Future<(ConnectionsModel, FakeBridge, ProviderUsageModel)> heldModel({
+      required String repos,
+      bool holdCredentials = false,
+      String? models,
+      ProviderUsageModel? usage,
+    }) async {
+      HttpOverrides.global = null;
+      final box = await socketBridge();
+      final bridge = box.bridge;
+      bridge
+        ..reply('GET', '/api/repos', FakeReply(200, body: repos))
+        ..reply(
+          'GET',
+          '/api/models',
+          FakeReply(200, body: models ?? _modelsJson()),
+        );
+      if (holdCredentials) {
+        bridge
+          ..reply(
+            'GET',
+            '/api/credentials',
+            FakeReply(200, body: credentialsJson),
+          )
+          ..replyOnce(
+            'GET',
+            '/api/credentials',
+            FakeReply(
+              200,
+              body: credentialsJson,
+              delay: const Duration(milliseconds: 500),
+            ),
+          );
+      } else {
+        bridge.reply(
+          'GET',
+          '/api/credentials',
+          FakeReply(200, body: credentialsJson),
+        );
+      }
+      final usageModel = usage ?? ProviderUsageModel.fixture(now: () => now);
+      addTearDown(usageModel.dispose);
+      final model = ConnectionsModel(
+        BridgeClient(box.transport),
+        host: 'local',
+        usage: usageModel,
+      );
+      addTearDown(model.dispose);
+      return (model, bridge, usageModel);
+    }
+
+    Future<void> waitForCredentials(FakeBridge bridge, int count) async {
+      for (var i = 0; i < 200; i++) {
+        final seen = bridge.requests
+            .where((r) => r.method == 'GET' && r.uri == '/api/credentials')
+            .length;
+        if (seen >= count) return;
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      fail('the credentials request never reached the bridge');
+    }
+
+    test('a usage reading after a whole read rebuilds the rows', () async {
+      final json = jsonDecode(_modelsJson()) as Map<String, dynamic>;
+      (json['providers'] as Map<String, dynamic>)['opencode-go'] = {
+        'type': 'opencode-go',
+        'baseUrl': 'https://opencode.ai',
+        'toolCalling': true,
+        'hasKey': true,
+        'keySource': 'config',
+      };
+      final heldUsage = _HeldUsage();
+      final usage = ProviderUsageModel(
+        clientFor: (_) => BridgeClient(heldUsage),
+        allHosts: () => const ['local'],
+        now: () => now,
+        timer: (every, _) => Timer(every, () {}),
+      );
+      final (model, _, _) = await heldModel(
+        repos: jsonEncode([repoJson('acme', credRef: 'tok')]),
+        models: jsonEncode(json),
+        usage: usage,
+      );
+      await model.load();
+      final before = model.items.firstWhere((c) => c.id == 'opencode-go');
+      expect(before.windows, isEmpty);
+
+      heldUsage.release({
+        'providers': [
+          {
+            'provider': 'opencode-go',
+            'plan': 'Pro',
+            'observedAt': now
+                .subtract(const Duration(minutes: 4))
+                .toIso8601String(),
+            'windows': [
+              {'label': 'week', 'used': 0.94},
+            ],
+          },
+        ],
+      });
+      await pumpEventQueue();
+
+      final after = model.items.firstWhere((c) => c.id == 'opencode-go');
+      expect(after.windows, hasLength(1));
+      expect(after.usageAge, '4m');
+    });
+
+    test('a usage reading during the first load draws no rows', () async {
+      final (model, bridge, usage) = await heldModel(
+        repos: jsonEncode([repoJson('acme', credRef: 'tok')]),
+        holdCredentials: true,
+      );
+      final loading = model.load();
+      await waitForCredentials(bridge, 1);
+      await usage.read();
+
+      expect(model.items, isEmpty);
+      expect(model.loading, isTrue);
+
+      await loading;
+      expect(model.items, isNotEmpty);
+    });
+
+    test('a usage reading during a refresh keeps the last whole rows', () async {
+      final (model, bridge, usage) = await heldModel(
+        repos: jsonEncode([repoJson('acme', credRef: 'tok')]),
+      );
+      await model.load();
+      expect(model.items, hasLength(2));
+
+      // The next read changes the repository list and holds credentials:
+      // between the two answers a usage reading lands.
+      bridge
+        ..reply(
+          'GET',
+          '/api/repos',
+          FakeReply(
+            200,
+            body: jsonEncode([
+              repoJson('acme', credRef: 'tok'),
+              repoJson('other'),
+            ]),
+          ),
+        )
+        ..replyOnce(
+          'GET',
+          '/api/credentials',
+          FakeReply(
+            200,
+            body: credentialsJson,
+            delay: const Duration(milliseconds: 500),
+          ),
+        );
+      final refresh = model.load();
+      await waitForCredentials(bridge, 2);
+      await usage.read();
+
+      // The last whole rows are still there, credential and provider included,
+      // and the half-read repository is not drawn.
+      final acme = model.items.firstWhere((one) => !one.isProvider);
+      expect(acme.value, isNot('No credential — cannot push'));
+      expect(acme.credentialID, 'tok');
+      expect(model.items.where((one) => one.isProvider), hasLength(1));
+      expect(model.items.where((one) => one.id == 'other'), isEmpty);
+
+      await refresh;
+      expect(model.items.where((one) => one.id == 'other'), hasLength(1));
+    });
+
+    test('a refresh that fails half way keeps the last whole rows', () async {
+      final (model, bridge, _) = await heldModel(
+        repos: jsonEncode([repoJson('acme', credRef: 'tok')]),
+      );
+      await model.load();
+      final before = model.items;
+
+      // Repositories change, then the models read fails.
+      bridge
+        ..reply(
+          'GET',
+          '/api/repos',
+          FakeReply(200, body: jsonEncode([repoJson('other')])),
+        )
+        ..reply(
+          'GET',
+          '/api/models',
+          const FakeReply(500, body: '{"error":"the host did not answer"}'),
+        );
+      await model.load();
+
+      expect(model.error, isNotNull);
+      expect(model.items, hasLength(before.length));
+      final acme = model.items.firstWhere((one) => !one.isProvider);
+      expect(acme.id, 'acme');
+      expect(acme.credentialID, 'tok');
+      expect(acme.value, isNot('No credential — cannot push'));
+      expect(model.items.where((one) => one.isProvider), hasLength(1));
+      expect(model.items.where((one) => one.id == 'other'), isEmpty);
+    });
+  });
+
   group('a subscription provider', () {
     Future<(ConnectionsModel, FakeBridge)> modelFor(
       Map<String, Map<String, dynamic>> providers, {
@@ -712,6 +929,20 @@ class _LostCreate implements Transport {
     }
     return Response(status: 404, body: jsonEncode({'error': 'no route $key'}));
   }
+
+  @override
+  Stream<String> lines(Request request) => const Stream.empty();
+}
+
+/// A usage route whose answer is held until the test releases it.
+class _HeldUsage implements Transport {
+  final _answer = Completer<Response>();
+
+  void release(Map<String, Object?> body) =>
+      _answer.complete(Response(status: 200, body: jsonEncode(body)));
+
+  @override
+  Future<Response> send(Request request) => _answer.future;
 
   @override
   Stream<String> lines(Request request) => const Stream.empty();

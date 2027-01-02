@@ -1818,9 +1818,23 @@ class _HooksPaneState extends State<HooksPane> {
       );
     }
     final totals = model.totals;
+    // A failed read while records are already held must still show its error
+    // state: the held records are stale and must not look freshly read. When
+    // the failure is already shown in the blocked area, it is not repeated.
+    final showError = activityError != null && !_blockedReadFailed;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (showError) ...[
+          StateMessage.error(
+            message: activityError,
+            retry: StateAction(
+              'Read activity again',
+              onTap: model.busy ? () {} : _readActivityAgain,
+            ),
+          ),
+          const SizedBox(height: Space.s16),
+        ],
         if (totals != null) ...[
           Label('Totals', count: null),
           const SizedBox(height: Space.s8),

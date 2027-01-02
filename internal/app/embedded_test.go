@@ -151,6 +151,82 @@ func TestEmbeddedKeepsSessionHookDecisionsAcrossReload(t *testing.T) {
 	}
 }
 
+// TestEmbeddedNewSessionRotatesSessionHooks pins that an in-place /new starts
+// a fresh session-only hook set: grants from the previous conversation do not
+// leak into the new one, and approvals recorded on the replacement state
+// survive the trust reload that follows (the reload adopts the same set).
+func TestEmbeddedNewSessionRotatesSessionHooks(t *testing.T) {
+	cfg := nativeToolAgentConfig("fixture")
+	cfg.Skills.Autoload = nil
+	embedded, err := NewEmbedded(context.Background(),
+		WithNow(func() time.Time { return time.Unix(100, 0) }),
+		WithConfigLoader(func(config.LoadOptions) (config.Config, error) {
+			return cfg, nil
+		}),
+		WithWorkingDir(t.TempDir()),
+		WithHomeDir(t.TempDir()),
+		WithTrustResolver(&fakeTrustResolver{decision: trust.DecisionTrustPermanent}),
+	)
+	if err != nil {
+		t.Fatalf("NewEmbedded: %v", err)
+	}
+	defer embedded.Close(context.Background())
+	ctx := context.Background()
+	rt, err := embedded.Start(ctx)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	oldKey := trust.HookKey{Source: "project", ID: "old"}
+	if err := rt.State.HookSession().Decide(map[trust.HookKey]trust.HookReview{
+		oldKey: {Fingerprint: "fp-old", Approved: true},
+	}); err != nil {
+		t.Fatalf("Decide old: %v", err)
+	}
+	previous := embedded.hookSession
+
+	// /new replaces the conversation in place through the seam's NewSession.
+	deps := embedded.SessionDeps(ctx)
+	newState, err := deps.NewSession("")
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	if embedded.hookSession == previous {
+		t.Fatal("/new kept the previous conversation's session hook set")
+	}
+	if err := previous.Decide(map[trust.HookKey]trust.HookReview{
+		oldKey: {Fingerprint: "fp-old", Approved: true},
+	}); !errors.Is(err, trust.ErrHookSessionClosed) {
+		t.Fatalf("previous session hook set was not closed: %v", err)
+	}
+	if _, ok := newState.HookSession().Lookup(oldKey); ok {
+		t.Fatal("a session-only grant leaked into the new conversation")
+	}
+
+	// A session-only approval recorded on the replacement state (as the trust
+	// screen's ApplyTrustWithHooks does after /new) is the embedded set, so
+	// the trust reload's Start adopts it rather than overwriting it.
+	newKey := trust.HookKey{Source: "project", ID: "new"}
+	if err := newState.HookSession().Decide(map[trust.HookKey]trust.HookReview{
+		newKey: {Fingerprint: "fp-new", Approved: true},
+	}); err != nil {
+		t.Fatalf("Decide new: %v", err)
+	}
+	embedded.Resume(rt.SessionID)
+	rt, err = embedded.Start(ctx)
+	if err != nil {
+		t.Fatalf("Start after Resume: %v", err)
+	}
+	if got, ok := rt.State.HookSession().Lookup(newKey); !ok || !got.Approved {
+		t.Fatalf("session approval recorded after /new was lost on reload: %+v (present %v)", got, ok)
+	}
+	if _, ok := rt.State.HookSession().Lookup(oldKey); ok {
+		t.Fatal("a grant from the previous conversation survived the /new reload")
+	}
+	if err := embedded.Finish(nil); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+}
+
 // TestServiceDepsServesTheRuntime pins what the runtime hands the client
 // seam's service: the runtime's state, tools, reload path and work, and no
 // trust prompt of its own (P3 R1).

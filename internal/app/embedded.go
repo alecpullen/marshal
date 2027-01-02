@@ -278,7 +278,37 @@ func (e *Embedded) SessionDeps(ctx context.Context) service.Deps {
 	// records explicit selections, exactly as the daemon's project child does.
 	deps.TrustHooks = e.rt.trustHooks
 	deps.ApplyTrustWithHooks = e.applyTrustWithHooks
+	// /new replaces the conversation in place; the replacement starts a fresh
+	// session-only hook set, which the next trust reload adopts.
+	deps.NewSession = e.newSession
 	return deps
+}
+
+// newSession creates a replacement conversation through the runtime and
+// rotates the embedded session-only hook decisions: grants recorded for the
+// previous conversation must not authorise executable hooks in the new one,
+// and the set the replacement state carries is the one a trust reload adopts.
+func (e *Embedded) newSession(name string) (*session.State, error) {
+	rt := e.rt
+	if rt == nil {
+		return nil, errors.New("inproc: no active session serves a new session")
+	}
+	state, err := rt.NewSession(name)
+	if err != nil {
+		return nil, err
+	}
+	e.rotateHookSession()
+	state.AdoptHookSession(e.hookSession)
+	return state, nil
+}
+
+// rotateHookSession closes the current session-only hook decisions and starts
+// a fresh set for a new conversation.
+func (e *Embedded) rotateHookSession() {
+	if e.hookSession != nil {
+		e.hookSession.Close()
+	}
+	e.hookSession = trust.NewHookSession()
 }
 
 // applyTrustWithHooks records the hook selections shown on the trust screen
@@ -326,10 +356,7 @@ func (e *Embedded) Resume(sessionID string) {
 		e.rt = nil
 	}
 	if current != sessionID {
-		if e.hookSession != nil {
-			e.hookSession.Close()
-		}
-		e.hookSession = trust.NewHookSession()
+		e.rotateHookSession()
 	}
 	e.opts.sessionID = ""
 	e.opts.existingSessionID = sessionID

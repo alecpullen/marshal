@@ -1239,6 +1239,69 @@ void main() {
     },
   );
 
+  testWidgets('a failed activity read shows its error with records held', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    bridge.replyOnce(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        ..._listReply(items: [_hookJson()]),
+        'activity': [
+          {
+            'turnId': 'turn-1',
+            'id': 'fmt',
+            'source': 'project',
+            'event': 'post_tool_use',
+            'time': '2026-11-17T04:10:00Z',
+            'category': 'error',
+            'reason': 'formatter crashed',
+            'intervention': false,
+            'step': 2,
+            'durationMs': 12,
+            'used': 0,
+            'limit': 1,
+          },
+        ],
+        'totals': {
+          'count': 1,
+          'failures': 1,
+          'timeouts': 0,
+          'subsequentlyVerified': 0,
+        },
+      }),
+    );
+    bridge.replyOnce(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'errorCode': 'execution',
+        'reason': 'connection lost while reading activity',
+      }),
+    );
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await settleIo(tester);
+    await tester.tap(find.text('Activity'));
+    await settleIo(tester);
+
+    // The held records are still shown, but the failed re-read must not look
+    // fresh: the error state and its retry are visible in the Activity tab.
+    expect(find.textContaining('formatter crashed'), findsOneWidget);
+    expect(find.text('connection lost while reading activity'), findsOneWidget);
+    expect(find.text('Read activity again'), findsWidgets);
+  });
+
   testWidgets('a per-hook test refusal shows in the sample card only', (
     tester,
   ) async {

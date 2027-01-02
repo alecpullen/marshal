@@ -7275,6 +7275,12 @@ func (c *FactoryController) tick(ctx context.Context) error {
 	if err := c.passStep("list", func() error { items = c.store.List(); return nil }); err != nil {
 		return err
 	}
+	// Items Recover left waiting on the forge are checked again before any step
+	// is derived for them, once the pause or their backoff has passed.
+	if err := c.passStep("reconcileForgeWaiters", func() error { return c.reconcileForgeWaiters(ctx) }); err != nil {
+		return err
+	}
+	items = c.store.List()
 	// The forge and git reads this pass will need are made up front, a few items
 	// at a time, so one busy forge round-trip does not hold the whole factory
 	// behind it. The closure and scheduler passes below still run in their
@@ -7867,27 +7873,7 @@ func (c *FactoryController) observeFor(ctx context.Context, i FactoryItem) facto
 		// the controller nothing.
 		c.obs.lastAt[i.ID] = now
 	}
-	switch r.class {
-	case observeOK, observePermanent:
-		delete(c.obs.failing, i.ID)
-	case observeRateLimited:
-		if until.After(c.obs.pauseUntil) {
-			c.obs.pauseUntil = until
-			slog.Default().Warn("webbridge: forge rate limit; factory observations paused", "item", i.ID, "until", until.UTC().Format(time.RFC3339), "err", failure)
-		}
-	case observeTransient:
-		if c.obs.failing == nil {
-			c.obs.failing = map[string]*factoryObserveFailing{}
-		}
-		f := c.obs.failing[i.ID]
-		if f == nil {
-			f = &factoryObserveFailing{since: now}
-			c.obs.failing[i.ID] = f
-		}
-		f.count++
-		f.next = now.Add(factoryTransientBackoff(f.count))
-		slog.Default().Warn("webbridge: factory observation failed; will retry", "item", i.ID, "attempt", f.count, "failing_for", now.Sub(f.since).Round(time.Second).String(), "err", failure)
-	}
+	c.noteObserveOutcomeLocked(i.ID, failure, r.class, until, now)
 	if c.tickObs != nil {
 		c.tickObs[i.ID] = r
 	}
@@ -7983,6 +7969,11 @@ func (c *FactoryController) factoryTickObserveTargets(items []FactoryItem) []Fac
 	targets := make([]FactoryItem, 0, len(items))
 	for _, item := range items {
 		if !factoryOwnsState(item.State) || item.State == "stopping" || !factoryUsesForge(item) {
+			continue
+		}
+		if c.isForgeWaiting(item.ID) {
+			// The item waits for the forge to answer again: no step is
+			// derived and no read is spent on it until its wait is settled.
 			continue
 		}
 		if seen[item.ID] {
@@ -8474,6 +8465,11 @@ func (c *FactoryController) retryNeedConflictStack(ctx context.Context, i Factor
 // the prepared effect the item holds, settles a stop, or derives the item's
 // next effect and dispatches that.
 func (c *FactoryController) scheduleItem(ctx context.Context, i FactoryItem) error {
+	if c.isForgeWaiting(i.ID) {
+		// The item waits for the forge to answer again: no step is derived for
+		// it until its wait is settled.
+		return nil
+	}
 	if factoryEffectInFlight(i) {
 		// The item's own effect is being reconciled. Nothing new is dispatched
 		// for it, and it does not hold up the items behind it.
@@ -10855,18 +10851,37 @@ func (c *FactoryController) command(ctx context.Context, itemID string, cmd Fact
 		if err != nil {
 			return FactoryItem{}, err
 		}
-		saved, err := c.store.Update(itemID, cmd.RequestID, cmd.ExpectedVersion, raw, func(dst *FactoryItem) error { return nil }, c.now())
-		if err == nil {
-			c.noteItem(saved)
+		// A retried request is answered by the item the first one produced,
+		// even though its reconciliation moved the item past the version the
+		// request named: the replay is checked before the version.
+		if replayed, ok, rerr := c.store.ReplayCommand(itemID, cmd.RequestID, cmd.ExpectedVersion, raw); ok {
+			if rerr != nil {
+				return FactoryItem{}, rerr
+			}
+			c.noteItem(replayed)
+			return replayed, nil
 		}
-		if err != nil || before.Version != cmd.ExpectedVersion {
-			return saved, err
+		if before.Version != cmd.ExpectedVersion {
+			return FactoryItem{}, &factoryStaleError{current: before.Version, expected: cmd.ExpectedVersion}
 		}
-		result, err := c.reconcile(ctx, saved, cmd.ConfirmPreviousWorkerStopped, cmd.Reason)
-		if err == nil {
-			c.Wake()
+		result, rerr := c.reconcile(ctx, before, cmd.ConfirmPreviousWorkerStopped, cmd.Reason)
+		var wait *factoryForgeWait
+		if errors.As(rerr, &wait) {
+			// A person's check met a forge failure that waiting cures: it says
+			// when, and changes nothing.
+			return FactoryItem{}, fmt.Errorf("%w: %s", ErrFactoryConflict, c.forgeWaitMessage(before, wait))
 		}
-		return result, err
+		if rerr != nil {
+			return result, rerr
+		}
+		saved, uerr := c.store.UpdateCommand(itemID, cmd.RequestID, result.Version, cmd.ExpectedVersion, raw, func(dst *FactoryItem) error { return nil }, c.now())
+		if uerr != nil {
+			return result, uerr
+		}
+		c.noteItem(saved)
+		c.clearForgeWaiting(itemID)
+		c.Wake()
+		return saved, nil
 	}
 	// A retry and an acceptance both restart nothing in flight: each settles the
 	// item at a quiet boundary, so a turn that is dispatched, uncertain or

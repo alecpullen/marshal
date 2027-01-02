@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
@@ -286,12 +287,56 @@ type factoryObserveState struct {
 	// stalls is, per item, since when passes have found nothing to do for it
 	// (factory_stalled.go). It is memory, so a restart starts the wait again.
 	stalls map[string]factoryStall
+	// forgeWaiting is, per item, the words its status says while it waits for
+	// the forge after Recover met a failure waiting cures. It is memory: a
+	// restart rebuilds it because Recover visits every unfinished item.
+	forgeWaiting map[string]factoryForgeWaitRecord
+}
+
+// factoryForgeWaitRecord is what the controller remembers about one item
+// waiting for the forge to answer again.
+type factoryForgeWaitRecord struct {
+	reason string
+	since  time.Time
+	until  time.Time
 }
 
 type factoryObserveFailing struct {
 	since time.Time
 	count int
 	next  time.Time
+}
+
+// noteObserveOutcomeLocked records what a classified observation failure means
+// for the controller's memory of forge health. c.obsMu must be held.
+func (c *FactoryController) noteObserveOutcomeLocked(itemID string, failure error, class factoryObserveClass, until, now time.Time) {
+	switch class {
+	case observeOK, observePermanent:
+		delete(c.obs.failing, itemID)
+	case observeRateLimited:
+		c.noteForgeRateLimitLocked(itemID, until, failure)
+	case observeTransient:
+		if c.obs.failing == nil {
+			c.obs.failing = map[string]*factoryObserveFailing{}
+		}
+		f := c.obs.failing[itemID]
+		if f == nil {
+			f = &factoryObserveFailing{since: now}
+			c.obs.failing[itemID] = f
+		}
+		f.count++
+		f.next = now.Add(factoryTransientBackoff(f.count))
+		slog.Default().Warn("webbridge: factory observation failed; will retry", "item", itemID, "attempt", f.count, "failing_for", now.Sub(f.since).Round(time.Second).String(), "err", failure)
+	}
+}
+
+// noteForgeRateLimitLocked raises the forge pause for a rate limit until, and
+// logs it once when the pause grows. c.obsMu must be held.
+func (c *FactoryController) noteForgeRateLimitLocked(itemID string, until time.Time, failure error) {
+	if until.After(c.obs.pauseUntil) {
+		c.obs.pauseUntil = until
+		slog.Default().Warn("webbridge: forge rate limit; factory observations paused", "item", itemID, "until", until.UTC().Format(time.RFC3339), "err", failure)
+	}
 }
 
 type factoryLoggedError struct {

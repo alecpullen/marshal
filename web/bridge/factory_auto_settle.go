@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -11,6 +12,11 @@ import (
 // controller runs its own "Check again": a worker that is still finishing can
 // settle the effect first (spec R1).
 const factoryAutoSettleDelay = 30 * time.Second
+
+// factoryAutoSettleOldLimitEvery is how often an old recovery decision naming a
+// forge rate limit or outage is checked again before the forge answers. It is
+// not limited to one check for each effect, and needs no effect at all.
+const factoryAutoSettleOldLimitEvery = 5 * time.Minute
 
 // factoryAutoReconcileKind is the journal entry the controller writes before
 // its automatic reconcile, so a crash or a restart never repeats it (spec R2).
@@ -42,6 +48,63 @@ func factoryAutoSettleDue(i FactoryItem, now time.Time) bool {
 	return true
 }
 
+// factoryOldForgeLimitDecision reports whether d is the recovery decision an
+// older build raised for a forge rate limit or outage: its reason is the forge
+// API error's own sentence, "forge API returned 403: ... rate limit", a 429,
+// or a 5xx.
+func factoryOldForgeLimitDecision(d *FactoryDecision) bool {
+	if d == nil || d.Kind != "recovery" {
+		return false
+	}
+	rest, ok := strings.CutPrefix(d.Reason, "forge API returned ")
+	if !ok {
+		return false
+	}
+	n := 0
+	for n < len(rest) && rest[n] >= '0' && rest[n] <= '9' {
+		n++
+	}
+	if n == 0 {
+		return false
+	}
+	status, err := strconv.Atoi(rest[:n])
+	if err != nil {
+		return false
+	}
+	switch {
+	case status == 429:
+		return true
+	case status >= 500 && status <= 599:
+		return true
+	case status == 403:
+		return strings.Contains(strings.ToLower(rest[n:]), "rate limit")
+	}
+	return false
+}
+
+// oldRateLimitAutoSettleDue reports whether item is a recovery decision an older
+// build left in recovering for a forge rate limit or outage, due another
+// automatic check: no pause is in force and one item is checked at most once in
+// five minutes.
+func (c *FactoryController) oldRateLimitAutoSettleDue(i FactoryItem, now time.Time) bool {
+	if i.State != "recovering" || !factoryOldForgeLimitDecision(i.Decision) {
+		return false
+	}
+	if pause := c.forgePauseUntil(); !pause.IsZero() && now.Before(pause) {
+		return false
+	}
+	var last time.Time
+	for _, h := range i.History {
+		if h.Kind == factoryAutoReconcileKind && h.At.After(last) {
+			last = h.At
+		}
+	}
+	if !last.IsZero() && now.Sub(last) < factoryAutoSettleOldLimitEvery {
+		return false
+	}
+	return true
+}
+
 // autoSettleRecoveries runs one automatic reconcile for every recovery
 // decision that is due, following answerRecommendedQuestions: one item's conflict
 // is not the pass's failure, and any other error is logged so it does not stop
@@ -61,15 +124,21 @@ func (c *FactoryController) autoSettleRecoveries(ctx context.Context) error {
 		if item.Decision == nil || !factoryOwnsState(item.State) {
 			continue
 		}
-		if !factoryAutoSettleDue(item, c.now()) {
+		now := c.now()
+		oldLimit := c.oldRateLimitAutoSettleDue(item, now)
+		if !factoryAutoSettleDue(item, now) && !oldLimit {
 			continue
 		}
 		if !c.autoSettles(item.ProjectRoot) {
 			continue
 		}
 		last := factoryLastEffect(item)
-		if last == nil {
+		if last == nil && !oldLimit {
 			continue
+		}
+		effectID := ""
+		if last != nil {
+			effectID = last.ID
 		}
 		updated, err := c.internalUpdate(item, factoryAutoReconcileKind, func(dst *FactoryItem) error {
 			if dst.Decision == nil || dst.Decision.ID != item.Decision.ID || dst.State != item.State {
@@ -78,7 +147,7 @@ func (c *FactoryController) autoSettleRecoveries(ctx context.Context) error {
 			dst.History = append(dst.History, FactoryEvent{
 				At:       c.now(),
 				Kind:     factoryAutoReconcileKind,
-				EffectID: last.ID,
+				EffectID: effectID,
 				Message:  "checked again automatically",
 				Auto:     true,
 			})
@@ -93,13 +162,21 @@ func (c *FactoryController) autoSettleRecoveries(ctx context.Context) error {
 		}
 		next, err := c.reconcile(ctx, updated, false, "checked again automatically")
 		if err != nil {
-			if errors.Is(err, ErrFactoryConflict) {
+			var wait *factoryForgeWait
+			if errors.As(err, &wait) || errors.Is(err, ErrFactoryConflict) {
+				// Still waiting on the forge, or another writer won; the
+				// decision stands and a later pass checks again.
 				continue
 			}
 			c.logItemError(item.ID, err)
 			continue
 		}
 		if next.Decision == nil || next.Decision.Kind != "recovery" {
+			continue
+		}
+		if oldLimit {
+			// An old rate-limit recovery keeps its own sentence so it is still
+			// recognised and checked again after the next five minutes.
 			continue
 		}
 		// The effect could not be proved, so the decision stays and says the

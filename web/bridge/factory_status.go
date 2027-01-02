@@ -768,6 +768,14 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 	}
 	if a.controller != nil {
 		st.WaitingOn, st.WaitingSince = queue.waitingOn(item, now)
+		if item.Decision == nil && st.WaitingOn == contract.FactoryWaitingForge {
+			if rec, ok := a.controller.forgeWaitRecord(item.ID); ok {
+				st.WaitingReason = rec.reason
+				if !rec.since.IsZero() {
+					st.WaitingSince = rec.since
+				}
+			}
+		}
 		if next == "" && st.WaitingOn == contract.FactoryWaitingNeed {
 			if id, paused := factoryPausedNeed(queue.needView(), item); paused {
 				// The item waits on a need that is paused: the status says

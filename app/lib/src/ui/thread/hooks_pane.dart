@@ -650,7 +650,7 @@ class _HooksPaneState extends State<HooksPane> {
               IconBtn(
                 Glyphs.arrow_clockwise,
                 tooltip: 'Refresh hooks',
-                onTap: model.busy ? null : () => unawaited(model.list()),
+                onTap: model.busy ? null : _refreshHooks,
               ),
               if (!_activityTab && _selectedKey == null && !_editing) ...[
                 const SizedBox(width: Space.s4),

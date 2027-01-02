@@ -417,6 +417,10 @@ class _TrustReviewState extends State<_TrustReview> {
   /// ticked, so unticking one means decline rather than "keep unchanged".
   final _selected = <String>{};
 
+  /// One-shot: stored approvals are shown as chosen the first time the master
+  /// is switched on, so toggling it off and on keeps an explicit decline.
+  bool _seededApprovalsOnEnable = false;
+
   @override
   void initState() {
     super.initState();
@@ -603,7 +607,8 @@ class _TrustReviewState extends State<_TrustReview> {
                   ? null
                   : (_) => setState(() {
                       _hooksEnabled = !_hooksEnabled;
-                      if (_hooksEnabled) {
+                      if (_hooksEnabled && !_seededApprovalsOnEnable) {
+                        _seededApprovalsOnEnable = true;
                         // Show stored approvals as chosen, so leaving one
                         // unticked is read as a decline rather than silently
                         // keeping consent the owner no longer sees.

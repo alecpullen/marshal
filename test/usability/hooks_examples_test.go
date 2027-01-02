@@ -239,6 +239,36 @@ func TestHookExamples(t *testing.T) {
 		t.Fatalf("preview changed the file: %q", got)
 	}
 
+	// An absolute path inside the workspace is formatted too: the tools accept
+	// contained absolute targets and report them verbatim in modified_files.
+	// The path filter drops absolute samples before dispatch, so this exercises
+	// the script directly the way the runner invokes it.
+	absPayload, _ := json.Marshal(map[string]any{
+		"version": 1, "event": "post_tool_use", "work_dir": root,
+		"tool_name": "file.edit", "args": map[string]any{"path": sourcePath},
+		"result": map[string]any{"success": true, "modified_files": []string{sourcePath}},
+	})
+	absCmd := exec.Command("python3", filepath.Join(root, ".marshal", "hooks", "format.py"))
+	absCmd.Dir = root
+	absCmd.Env = env
+	absCmd.Stdin = bytes.NewReader(absPayload)
+	absOut, err := absCmd.Output()
+	if err != nil {
+		t.Fatalf("format.py absolute path: %v", err)
+	}
+	var absReply struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(absOut, &absReply); err != nil {
+		t.Fatalf("format.py absolute reply: %v (%s)", err, absOut)
+	}
+	if got, _ := os.ReadFile(sourcePath); !bytes.Equal(got, wantFormatted) {
+		t.Fatalf("absolute path was not formatted: %q", got)
+	}
+	if !strings.Contains(absReply.Message, "Formatted a.go") {
+		t.Fatalf("absolute format feedback = %q", absReply.Message)
+	}
+
 	// 2. generated: pre_tool_use denies generated-file writes before dispatch.
 	generatedEvent := writeHookExampleEvent(t, t.TempDir(), "generated", map[string]any{
 		"event": "pre_tool_use", "tool_name": "file.edit",
@@ -352,6 +382,39 @@ func TestHookExamples(t *testing.T) {
 		"test", "project:deny-generated", "--event-file", commentPatchEvent)
 	if code != 0 || reply.ErrorCode != "" || reply.Result == nil || reply.Result.Decision == "block" {
 		t.Fatalf("comment body line was treated as a target path: code %d reply %+v", code, reply)
+	}
+	// A multi-file unified diff whose protected or generated target is in the
+	// second file: every hunk body line consumes its side's count, so the
+	// later file's header is seen once the first hunk is complete.
+	multiFileDiff := "diff --git a/src/a.go b/src/a.go\n" +
+		"--- a/src/a.go\n+++ b/src/a.go\n" +
+		"@@ -1,2 +1,2 @@\n-old\n+new\n context\n" +
+		"diff --git a/internal/generated/api.go b/internal/generated/api.go\n" +
+		"--- a/internal/generated/api.go\n+++ b/internal/generated/api.go\n" +
+		"@@ -1,2 +1,2 @@\n-x\n+y\n"
+	generatedMultiEvent := writeHookExampleEvent(t, t.TempDir(), "generated-multi-patch", map[string]any{
+		"event": "pre_tool_use", "tool_name": "file.write_patch",
+		"args": map[string]any{"patch": multiFileDiff},
+	})
+	reply, code, _ = hookExampleReply(t, bin, root, env,
+		"test", "project:deny-generated", "--event-file", generatedMultiEvent)
+	if code != 0 || reply.ErrorCode != "" || reply.Result == nil || reply.Result.Decision != "block" {
+		t.Fatalf("generated multi-file patch test = code %d reply %+v", code, reply)
+	}
+	protectedMultiDiff := "diff --git a/src/a.go b/src/a.go\n" +
+		"--- a/src/a.go\n+++ b/src/a.go\n" +
+		"@@ -1,2 +1,2 @@\n-old\n+new\n context\n" +
+		"diff --git a/.marshal/config.toml b/.marshal/config.toml\n" +
+		"--- a/.marshal/config.toml\n+++ b/.marshal/config.toml\n" +
+		"@@ -1,2 +1,2 @@\n-x\n+y\n"
+	protectedMultiEvent := writeHookExampleEvent(t, t.TempDir(), "protected-multi-patch", map[string]any{
+		"event": "pre_tool_use", "tool_name": "file.write_patch",
+		"args": map[string]any{"patch": protectedMultiDiff},
+	})
+	reply, code, _ = hookExampleReply(t, bin, root, env,
+		"test", "project:protect-config", "--event-file", protectedMultiEvent)
+	if code != 0 || reply.ErrorCode != "" || reply.Result == nil || reply.Result.Decision != "block" {
+		t.Fatalf("protected multi-file patch test = code %d reply %+v", code, reply)
 	}
 	// The scripts themselves refuse a symlink that resolves outside the
 	// workspace, even when the path is otherwise inside it.

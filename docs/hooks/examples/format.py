@@ -39,27 +39,30 @@ def main():
     formatted = []
     for rel in candidates:
         if os.path.isabs(rel):
-            continue
-        target = os.path.realpath(os.path.join(root, rel))
+            lexical = os.path.normpath(rel)
+        else:
+            lexical = os.path.normpath(os.path.join(root, rel))
+        target = os.path.realpath(lexical)
         if not inside(root, target):
             continue
         if not target.endswith(".go") or not os.path.isfile(target):
             continue
+        display = os.path.relpath(target, root).replace(os.sep, "/")
         try:
             proc = subprocess.run(
                 ["gofmt", "-w", target], capture_output=True, text=True
             )
         except (OSError, subprocess.SubprocessError) as exc:
             print(json.dumps({
-                "message": "gofmt could not run for " + rel + ": " + str(exc)[:200]
+                "message": "gofmt could not run for " + display + ": " + str(exc)[:200]
             }))
             return 0
         if proc.returncode != 0:
             print(json.dumps({
-                "message": "gofmt failed for " + rel + ": " + proc.stderr.strip()[:200]
+                "message": "gofmt failed for " + display + ": " + proc.stderr.strip()[:200]
             }))
             return 0
-        formatted.append(rel)
+        formatted.append(display)
     if formatted:
         print(json.dumps({"message": "Formatted " + ", ".join(formatted)}))
     else:

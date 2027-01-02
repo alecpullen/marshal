@@ -73,10 +73,6 @@ def unified_paths(text):
         if in_hunk:
             if line.startswith("\\ No newline at end of file"):
                 continue
-            if line == "":
-                old_remaining -= 1
-                new_remaining -= 1
-                continue
             if HUNK_RE.match(trimmed):
                 old_remaining, new_remaining = hunk_counts(trimmed)
                 continue
@@ -87,6 +83,15 @@ def unified_paths(text):
             ):
                 in_hunk = False
             else:
+                # Every hunk body line consumes its side's declared count, so
+                # a later file's headers are seen once the hunk is complete.
+                if line == "" or line.startswith(" "):
+                    old_remaining -= 1
+                    new_remaining -= 1
+                elif line.startswith("-"):
+                    old_remaining -= 1
+                elif line.startswith("+"):
+                    new_remaining -= 1
                 continue
         if line.startswith("--- ") or line.startswith("+++ "):
             raw = line[4:].split("\t", 1)[0].strip()

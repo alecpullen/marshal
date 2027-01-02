@@ -1104,6 +1104,79 @@ void main() {
     },
   );
 
+  testWidgets('the header refresh retries a failed automatic blocked read', (
+    tester,
+  ) async {
+    final (bridge, client) = await newBridge(tester);
+    bridge.replyOnce(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [_hookJson()])),
+    );
+    // The automatic blocked-turn read fails for a non-invalid reason.
+    bridge.replyOnce(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'errorCode': 'execution',
+        'reason': 'connection lost while reading activity',
+      }),
+    );
+    // The list refresh lands, then the blocked read succeeds.
+    bridge.replyOnce(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json(_listReply(items: [_hookJson()])),
+    );
+    bridge.reply(
+      'POST',
+      '/api/agents/a-1/hooks',
+      _json({
+        'enabled': true,
+        'maxContinuations': 1,
+        'revision': 'r1',
+        'activity': <Object?>[],
+        'totals': {
+          'count': 0,
+          'failures': 0,
+          'timeouts': 0,
+          'subsequentlyVerified': 0,
+        },
+        'blockedCompletion': {
+          'turnId': 'turn-4',
+          'cause': 'required check failed',
+          'draft': 'DRAFT',
+          'changesKnown': true,
+          'canRetry': true,
+        },
+      }),
+    );
+    final model = HooksModel(client, 'a-1');
+    addTearDown(model.dispose);
+    model.noteBlockedTurn('turn-4');
+
+    await tester.pumpWidget(
+      EmberApp(
+        brightness: Brightness.light,
+        home: HooksPane(model: model),
+      ),
+    );
+    await settleIo(tester);
+
+    // The failed automatic read is shown in the blocked area.
+    expect(find.text('connection lost while reading activity'), findsOneWidget);
+
+    // The header refresh must release the blocked-read latch so the blocked
+    // turn is read again after the list lands.
+    await tester.tap(find.byTooltip('Refresh hooks'));
+    await settleIo(tester);
+
+    expect(find.text('Blocked completion'), findsOneWidget);
+    expect(find.text('required check failed'), findsOneWidget);
+  });
+
   testWidgets(
     'activity first load waits for a busy action instead of dropping',
     (tester) async {
@@ -1524,6 +1597,78 @@ void main() {
     expect(decisions['fmt'], 'decline');
     expect(decisions['lint'], 'approve');
   });
+
+  testWidgets(
+    'a declined hook stays declined when the hooks master is toggled off and on',
+    (tester) async {
+      final sent = <HookTrustDecision>[];
+      final model = trustModel(
+        hooks: [
+          _hook(
+            id: 'fmt',
+            name: 'Format Go files',
+            state: 'enabled',
+            approval: 'approved',
+            fingerprint: 'fp-fmt',
+          ),
+        ],
+        write: (answer) async {
+          sent.add(answer);
+          return {
+            'project': '/home/u/alpha',
+            'daemon': 'unix:/tmp/d.sock',
+            'state': 'trusted',
+            'hasConfig': true,
+            'fingerprint': 'fp-2',
+            'files': <Object?>[],
+            'hooks': <Object?>[],
+          };
+        },
+      );
+      addTearDown(model.dispose);
+      await model.loadTrust();
+      await model.loadHealth();
+
+      await tester.pumpWidget(
+        EmberApp(
+          brightness: Brightness.light,
+          home: SingleChildScrollView(
+            padding: const EdgeInsets.all(Space.s16),
+            child: HealthTab(model: model),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.ensureVisible(
+        find.text("Enable this project's executable hooks"),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Enable this project's executable hooks"));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Format Go files'));
+      await tester.pumpAndSettle();
+      // Untick the pre-ticked approval: an explicit decline.
+      await tester.tap(find.text('Format Go files'));
+      await tester.pumpAndSettle();
+      // Toggling the master off and on must not re-tick the declined hook.
+      await tester.ensureVisible(
+        find.text("Enable this project's executable hooks"),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Enable this project's executable hooks"));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Enable this project's executable hooks"));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Trust permanently'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Trust permanently'));
+      await settleIo(tester);
+
+      expect(sent, hasLength(1));
+      expect(sent.single.hookSelections!.single.id, 'fmt');
+      expect(sent.single.hookSelections!.single.decision, 'decline');
+    },
+  );
 
   testWidgets(
     'an approved hook starts ticked and unticking it declines approvally',

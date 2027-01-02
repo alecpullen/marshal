@@ -522,50 +522,63 @@ func TestScriptedHooksConsent(t *testing.T) {
 		return wireCarriesFinal(snap, "first turn done") && wireHookActivity(snap, "mark-one") >= 1
 	})
 
+	// Reattach to that same daemon session through `marshal attach`, then
+	// continue on the restored screen; the viewer stays attached to it.
+	_ = sess2.Close()
+	sessRe, err := harness.New(harness.Config{
+		BinaryPath: bin, Width: 80, Height: 24, WorkDir: workDir, Env: env.Env,
+		Args: []string{"attach", sessionID},
+	})
+	if err != nil {
+		t.Fatalf("harness.New attach: %v", err)
+	}
+	defer sessRe.Close()
+	waitForHooksScreen(t, sessRe, "reattached session", "❯", "first turn done")
+
 	// Change the approved script bytes while the panel is open and refresh.
-	if err := sess2.Send("/hooks"); err != nil {
+	if err := sessRe.Send("/hooks"); err != nil {
 		t.Fatal(err)
 	}
-	if err := sess2.SendKey("enter"); err != nil {
+	if err := sessRe.SendKey("enter"); err != nil {
 		t.Fatal(err)
 	}
-	waitForHooksScreen(t, sess2, "hooks panel for change", "Hooks", "Search:")
-	if err := sess2.SendKey("enter"); err != nil {
+	waitForHooksScreen(t, sessRe, "hooks panel for change", "Hooks", "Search:")
+	if err := sessRe.SendKey("enter"); err != nil {
 		t.Fatal(err)
 	}
-	focusHooksRow(t, sess2, "project:mark-one", "hooks list for change")
+	focusHooksRow(t, sessRe, "project:mark-one", "hooks list for change")
 	changed := markerScript("hook-one.log", "one-changed")
 	if err := os.WriteFile(filepath.Join(workDir, ".marshal", "hooks", "one.py"), []byte(changed), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := sess2.SendKey("ctrl+r"); err != nil {
+	if err := sessRe.SendKey("ctrl+r"); err != nil {
 		t.Fatal(err)
 	}
 	// The refreshed list puts the changed definition behind review; the
 	// grouped notice itself is a transcript note that the open panel hides, so
 	// it is asserted after the panel closes below.
-	focusHooksRow(t, sess2, "project:mark-one", "changed hook review")
-	waitForHooksScreen(t, sess2, "changed hook paused pending approval", "project:mark-one", "changed pending approval")
-	if err := sess2.SendKey("esc"); err != nil {
+	focusHooksRow(t, sessRe, "project:mark-one", "changed hook review")
+	waitForHooksScreen(t, sessRe, "changed hook paused pending approval", "project:mark-one", "changed pending approval")
+	if err := sessRe.SendKey("esc"); err != nil {
 		t.Fatal(err)
 	}
-	waitForViewport(t, sess2, 30*time.Second, "hooks panel closed", func(scr screen.Screen) bool {
+	waitForViewport(t, sessRe, 30*time.Second, "hooks panel closed", func(scr screen.Screen) bool {
 		return !strings.Contains(scr.Content, "╭─ Hooks")
 	})
-	waitForViewport(t, sess2, 30*time.Second, "grouped review notice", func(scr screen.Screen) bool {
+	waitForViewport(t, sessRe, 30*time.Second, "grouped review notice", func(scr screen.Screen) bool {
 		return strings.Contains(scr.Content, "Hooks need review (1)") &&
 			strings.Contains(scr.Content, "project:mark-one")
 	})
 
 	// Second turn: the changed script is paused and the declined sibling stays
 	// off, so neither launches.
-	if err := sess2.Send("second turn"); err != nil {
+	if err := sessRe.Send("second turn"); err != nil {
 		t.Fatal(err)
 	}
-	if err := sess2.SendKey("enter"); err != nil {
+	if err := sessRe.SendKey("enter"); err != nil {
 		t.Fatal(err)
 	}
-	waitForHooksScreen(t, sess2, "second turn settled", "second turn done")
+	waitForHooksScreen(t, sessRe, "second turn settled", "second turn done")
 	if markerCount(t, oneLog) != 1 {
 		t.Fatal("changed script executed under its old approval")
 	}
@@ -574,41 +587,41 @@ func TestScriptedHooksConsent(t *testing.T) {
 	}
 
 	// Reapprove the changed hook from the /hooks review page.
-	if err := sess2.Send("/hooks"); err != nil {
+	if err := sessRe.Send("/hooks"); err != nil {
 		t.Fatal(err)
 	}
-	if err := sess2.SendKey("enter"); err != nil {
+	if err := sessRe.SendKey("enter"); err != nil {
 		t.Fatal(err)
 	}
-	waitForHooksScreen(t, sess2, "hooks panel again", "Hooks", "Search:")
-	if err := sess2.SendKey("enter"); err != nil {
+	waitForHooksScreen(t, sessRe, "hooks panel again", "Hooks", "Search:")
+	if err := sessRe.SendKey("enter"); err != nil {
 		t.Fatal(err)
 	}
-	focusHooksRow(t, sess2, "project:mark-one", "hooks list again")
-	if err := sess2.Send("r"); err != nil {
+	focusHooksRow(t, sessRe, "project:mark-one", "hooks list again")
+	if err := sessRe.Send("r"); err != nil {
 		t.Fatal(err)
 	}
-	waitForHooksScreen(t, sess2, "review page", "Hooks · review", "Review executable hooks", "project:mark-one")
-	if err := sess2.Send("a"); err != nil {
+	waitForHooksScreen(t, sessRe, "review page", "Hooks · review", "Review executable hooks", "project:mark-one")
+	if err := sessRe.Send("a"); err != nil {
 		t.Fatal(err)
 	}
-	waitForHooksScreen(t, sess2, "reapproved", "Review recorded.")
-	if err := sess2.SendKey("esc"); err != nil {
+	waitForHooksScreen(t, sessRe, "reapproved", "Review recorded.")
+	if err := sessRe.SendKey("esc"); err != nil {
 		t.Fatal(err)
 	}
-	waitForViewport(t, sess2, 30*time.Second, "hooks panel closed after review", func(scr screen.Screen) bool {
+	waitForViewport(t, sessRe, 30*time.Second, "hooks panel closed after review", func(scr screen.Screen) bool {
 		return !strings.Contains(scr.Content, "╭─ Hooks")
 	})
 
 	// Third turn: the reapproved hook runs exactly once more; the declined
 	// sibling still never runs.
-	if err := sess2.Send("third turn"); err != nil {
+	if err := sessRe.Send("third turn"); err != nil {
 		t.Fatal(err)
 	}
-	if err := sess2.SendKey("enter"); err != nil {
+	if err := sessRe.SendKey("enter"); err != nil {
 		t.Fatal(err)
 	}
-	waitForHooksScreen(t, sess2, "third turn settled", "third turn done")
+	waitForHooksScreen(t, sessRe, "third turn settled", "third turn done")
 	hooksWaitFor(t, 15*time.Second, "reapproved hook marker", func() bool {
 		return markerCount(t, oneLog) == 2
 	})

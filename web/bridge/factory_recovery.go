@@ -688,7 +688,7 @@ func factoryStopUnsettled(i FactoryItem) bool {
 		return false
 	}
 	e := i.Effects[len(i.Effects)-1]
-	return e.Status == "uncertain" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review")
+	return e.Status == "uncertain" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review" || factoryDraftStep(e.Kind))
 }
 
 // settleCancelledStops finishes each stopping item whose last step is an
@@ -1757,13 +1757,19 @@ func (c *FactoryController) reconcile(ctx context.Context, item FactoryItem, att
 	if len(item.Effects) > 0 {
 		e := item.Effects[len(item.Effects)-1]
 		if e.Status == "dispatched" || e.Status == "uncertain" {
-			if item.State == "stopping" && (e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") && len(item.Workers) > 0 && recoveryStopConfirmed(item, obs) {
+			if item.State == "stopping" && len(item.Workers) > 0 && recoveryStopConfirmed(item, obs) &&
+				((e.Kind == "implement" || e.Kind == "describe" || e.Kind == "review") || (factoryDraftStep(e.Kind) && !c.executing(e.ID))) {
 				return c.internalUpdate(item, "stop_confirmed_idle", func(dst *FactoryItem) error {
 					last := &dst.Effects[len(dst.Effects)-1]
 					last.Status = "completed"
-					last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: "stopped after turn and active work observed idle", Confirmed: false}
+					msg, event := "stopped after turn and active work observed idle", "turn and active work observed idle; prompt outcome unknown"
+					if factoryDraftStep(e.Kind) {
+						msg = "stopped before the " + e.Kind + " step was confirmed"
+						event = "every worker is idle; whether the " + e.Kind + " step ran is unknown"
+					}
+					last.Outcome = &FactoryOutcome{EffectID: e.ID, Error: msg, Confirmed: false}
 					dst.Decision = nil
-					dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stop_observed_idle", EffectID: e.ID, Message: "turn and active work observed idle; prompt outcome unknown"})
+					dst.History = append(dst.History, FactoryEvent{At: c.now(), Kind: "stop_observed_idle", EffectID: e.ID, Message: event})
 					return nil
 				})
 			}

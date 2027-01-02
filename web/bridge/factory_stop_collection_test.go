@@ -254,3 +254,96 @@ func TestCancelledStopSkipsOtherStates(t *testing.T) {
 		t.Fatalf("version = %d, want %d: settleCancelledStops changed a non-stopping item", got.Version, before.Version)
 	}
 }
+
+// pauseDraftItem journals a stopping item whose last effect is an uncertain
+// set_draft, with its worker parked or busy as shape leaves it.
+func pauseDraftItem(t *testing.T, shape func(*FactoryItem)) (*FactoryStore, FactoryItem) {
+	t.Helper()
+	return mergedStepItem(t, "set_draft", func(dst *FactoryItem) {
+		dst.State = "stopping"
+		dst.Decision = nil
+		dst.Workers[0].Parked = true
+		if shape != nil {
+			shape(dst)
+		}
+	})
+}
+
+// TestAPauseEndsOverAnUncertainSetDraft covers E3: with its workers idle the
+// pause does not wait for the draft step. The step settles with the unknown
+// outcome the history records and the item reaches stopped.
+func TestAPauseEndsOverAnUncertainSetDraft(t *testing.T) {
+	s, item := pauseDraftItem(t, nil)
+	now := time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC)
+	loop := &loopEffects{store: s, observation: FactoryObservation{
+		BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true,
+	}}
+	stop := NewFactoryController(s, loop, func() time.Time { return now })
+	stop.admitAfterRecovery()
+	done := tickUntil(t, stop, s, item.ID, func(i FactoryItem) bool { return i.State == "stopped" })
+	if done.Decision != nil {
+		t.Fatalf("the settled pause raised a decision: %+v", done.Decision)
+	}
+	last := done.Effects[len(done.Effects)-1]
+	if last.Status != "completed" || last.Outcome == nil {
+		t.Fatalf("the draft step was not settled: %+v", last)
+	}
+	if got, want := last.Outcome.Error, "stopped before the set_draft step was confirmed"; got != want {
+		t.Fatalf("the stopped draft step's outcome = %q, want %q", got, want)
+	}
+	found := false
+	for _, h := range done.History {
+		if h.Kind == "stop_observed_idle" && h.EffectID == last.ID {
+			found = true
+			if got, want := h.Message, "every worker is idle; whether the set_draft step ran is unknown"; got != want {
+				t.Fatalf("the stop_observed_idle message = %q, want %q", got, want)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no stop_observed_idle event for the settled draft step: %+v", done.History)
+	}
+}
+
+// TestAPauseWaitsForABusyWorkerOverASetDraft covers E3's proof: a worker with
+// a turn still running keeps the item stopping at the same version.
+func TestAPauseWaitsForABusyWorkerOverASetDraft(t *testing.T) {
+	s, item := pauseDraftItem(t, func(dst *FactoryItem) { dst.Workers[0].Parked = false })
+	now := time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC)
+	loop := &loopEffects{store: s, observation: FactoryObservation{
+		BaseSHA: "base", RuntimeKnown: true, TurnIdle: false, ActiveWorkKnown: true, WorkIdle: true,
+	}}
+	stop := NewFactoryController(s, loop, func() time.Time { return now })
+	stop.admitAfterRecovery()
+	for n := 0; n < 2; n++ {
+		if err := stop.tick(context.Background()); err != nil {
+			t.Fatalf("tick: %v", err)
+		}
+	}
+	got := storeItem(t, s, item.ID)
+	if got.State != "stopping" {
+		t.Fatalf("state = %q, want stopping: the busy worker's pause ended early", got.State)
+	}
+	if got.Version != item.Version {
+		t.Fatalf("version = %d, want %d: the busy worker's pause changed the item", got.Version, item.Version)
+	}
+	if got.Decision != nil {
+		t.Fatalf("decision = %+v, want none: the busy worker's pause raised a decision", got.Decision)
+	}
+}
+
+// TestAPausedItemMayBeClosedAfterAnUncertainSetDraft covers E3's outcome: the
+// paused item reaches stopped, and a person may then close it.
+func TestAPausedItemMayBeClosedAfterAnUncertainSetDraft(t *testing.T) {
+	s, item := pauseDraftItem(t, nil)
+	now := time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC)
+	loop := &loopEffects{store: s, observation: FactoryObservation{
+		BaseSHA: "base", RuntimeKnown: true, TurnIdle: true, ActiveWorkKnown: true, WorkIdle: true,
+	}}
+	stop := NewFactoryController(s, loop, func() time.Time { return now })
+	stop.admitAfterRecovery()
+	stopped := tickUntil(t, stop, s, item.ID, func(i FactoryItem) bool { return i.State == "stopped" })
+	if err := factoryApplyCommand(&stopped, FactoryCommand{RequestID: "close-paused-draft", Kind: "close", Reason: "done with this"}, now); err != nil {
+		t.Fatalf("close after the paused draft step was refused: %v", err)
+	}
+}

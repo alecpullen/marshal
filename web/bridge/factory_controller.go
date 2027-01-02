@@ -1073,6 +1073,23 @@ func factoryLastEffect(i FactoryItem) *FactoryEffect {
 	return &i.Effects[len(i.Effects)-1]
 }
 
+// factoryReadyStep is the set_ready that last made the item ready: the last
+// effect that is not a set_draft without a successful outcome. It is nil when
+// that effect is not a set_ready.
+func factoryReadyStep(i FactoryItem) *FactoryEffect {
+	for n := len(i.Effects) - 1; n >= 0; n-- {
+		e := &i.Effects[n]
+		if e.Kind == "set_draft" && (e.Outcome == nil || !e.Outcome.Confirmed || e.Outcome.Error != "") {
+			continue
+		}
+		if e.Kind != "set_ready" {
+			return nil
+		}
+		return e
+	}
+	return nil
+}
+
 // factoryLaneEffects are the effect kinds that hold a lane while they are in
 // flight: a spawn or a resume is bringing a worker up, and the lane belongs to
 // the item from the moment the effect is prepared until it settles.
@@ -1987,7 +2004,7 @@ func factoryMergedWhenReady(i FactoryItem, p FactoryPR) bool {
 	if head == "" || p.Draft || i.Decision != nil {
 		return false
 	}
-	last := factoryLastEffect(i)
+	last := factoryReadyStep(i)
 	if last == nil || last.Kind != "set_ready" || last.Status != "completed" {
 		return false
 	}

@@ -182,3 +182,62 @@ func TestMergeAfterARouteOnlyRevisionStillCloses(t *testing.T) {
 		t.Fatalf("a merge after a route-only revision = %s %+v, want closed with no decision", got.State, got.Decision)
 	}
 }
+
+// TestAMergeAfterAFailedReturnToDraftClosesTheItem covers E2: the factory
+// called the merged head ready and has done nothing since but try to return it
+// to draft, and that attempt never confirmed. The merge closes the item within
+// two ticks without asking the delivery question.
+func TestAMergeAfterAFailedReturnToDraftClosesTheItem(t *testing.T) {
+	now := time.Date(2027, 1, 2, 5, 20, 30, 0, time.UTC)
+	s, item := readyMergeJournal(t, now, func(dst *FactoryItem) {
+		dst.State = "needs_input"
+		dst.Effects = append(dst.Effects, FactoryEffect{
+			ID: "set-draft-1", Kind: "set_draft", Status: "uncertain",
+			ExpectedHead: dst.PRs[0].HeadSHA, ExpectedBase: "base", ApprovalRevision: 1,
+		})
+		factoryDecision(dst, "recovery", "set_draft outcome or worker ownership unconfirmed", now.Add(-time.Minute))
+	})
+	obs := mergedReadyObservation(item.PRs[0], now)
+	c, closed := readyMergeTick(t, s, item, obs, now)
+	if closed.State != "closed" {
+		c, closed = readyMergeTick(t, s, closed, obs, now)
+		_ = c
+	}
+	if closed.State != "closed" || closed.Decision != nil {
+		t.Fatalf("a merge after a failed return to draft = %s %+v, want closed with no decision", closed.State, closed.Decision)
+	}
+	if runHistory(closed, "delivery_decision") {
+		t.Fatalf("a merge after a failed return to draft asked the delivery question: %+v", closed.History)
+	}
+}
+
+// TestAMergeAfterASuccessfulReturnToDraftStillAsks covers the mirror of E2: the
+// return to draft completed, so the factory did something after calling the
+// head ready and the merge asks what the run does next.
+func TestAMergeAfterASuccessfulReturnToDraftStillAsks(t *testing.T) {
+	now := time.Date(2027, 1, 2, 5, 20, 30, 0, time.UTC)
+	s, item := readyMergeJournal(t, now, func(dst *FactoryItem) {
+		dst.Effects = append(dst.Effects, FactoryEffect{
+			ID: "set-draft-1", Kind: "set_draft", Status: "completed",
+			ExpectedHead: dst.PRs[0].HeadSHA, ExpectedBase: "base", ApprovalRevision: 1,
+			Outcome: &FactoryOutcome{EffectID: "set-draft-1", Confirmed: true},
+		})
+	})
+	_, got := readyMergeTick(t, s, item, mergedReadyObservation(item.PRs[0], now), now)
+	if got.State != "needs_input" || got.Decision == nil || got.Decision.Kind != "delivery_decision" {
+		t.Fatalf("a merge after a successful return to draft = %s %+v, want the delivery question", got.State, got.Decision)
+	}
+}
+
+// TestAMergeOfAnotherHeadStillAsks covers E2's exact-head rule: a merge of a
+// head the set_ready did not confirm still asks the delivery question.
+func TestAMergeOfAnotherHeadStillAsks(t *testing.T) {
+	now := time.Date(2027, 1, 2, 5, 20, 30, 0, time.UTC)
+	s, item := readyMergeJournal(t, now, nil)
+	obs := mergedReadyObservation(item.PRs[0], now)
+	obs.PR.HeadSHA = "another-head"
+	_, got := readyMergeTick(t, s, item, obs, now)
+	if got.State != "needs_input" || got.Decision == nil || got.Decision.Kind != "delivery_decision" {
+		t.Fatalf("a merge of another head = %s %+v, want the delivery question", got.State, got.Decision)
+	}
+}

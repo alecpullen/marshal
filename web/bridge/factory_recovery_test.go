@@ -2042,3 +2042,173 @@ func TestFactoryStaleReviewSettlementNeedsExactIdleEvidence(t *testing.T) {
 		})
 	}
 }
+
+// mergedStepItem journals an item whose newest effect is an uncertain draft or
+// ready step for delivery pull request #7 (factory merged step E1).
+func mergedStepItem(t *testing.T, kind string, shape func(*FactoryItem)) (*FactoryStore, FactoryItem) {
+	t.Helper()
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	req := factoryReq()
+	req.RequestID, req.Title = "merged-step-"+kind, "merged step "+kind
+	req.Config.TargetBranch = "main"
+	created, err := s.Create(req, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC)
+	w := FactoryWorker{AgentID: "impl", SessionID: "s1", Role: "implementer", SpawnEffectID: "spawn"}
+	effect := FactoryEffect{ID: kind + "-1", Kind: kind, Status: "uncertain", WorkerRole: "implementer", ExpectedHead: "head", ExpectedBase: "base", Worker: &w, CreatedAt: at}
+	saved, err := s.Update(created.ID, "merged-step", created.Version, json.RawMessage(`{"mergedStep":true}`), func(dst *FactoryItem) error {
+		dst.State = "recovering"
+		dst.Branch = "marshal/factory/" + created.ID
+		dst.BaseSHA = "base"
+		dst.Approvals = []FactoryApproval{{Revision: 1, Plan: req.Plan, Spec: req.Spec, PlanHash: FactoryPlanHash(req.Plan, req.Spec), Config: req.Config, ApprovedAt: at}}
+		dst.Workers = []FactoryWorker{w}
+		dst.PRs = []FactoryPR{{Number: 7, NodeID: "node-7", HeadRef: dst.Branch, BaseRef: "main", State: "open", HeadSHA: "head", BaseSHA: "base", Draft: kind == "set_ready"}}
+		dst.Effects = []FactoryEffect{
+			{ID: "spawn", Kind: "spawn", Status: "completed", WorkerRole: "implementer", Outcome: &FactoryOutcome{EffectID: "spawn", Confirmed: true, Worker: &w}},
+			effect,
+		}
+		factoryDecision(dst, "recovery", kind+" outcome or worker ownership unconfirmed", at.Add(time.Second))
+		if shape != nil {
+			shape(dst)
+		}
+		return nil
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, saved
+}
+
+// reconcileMergedStep runs one recovery pass over item with obs and reads the
+// item back.
+func reconcileMergedStep(t *testing.T, s *FactoryStore, item FactoryItem, obs FactoryObservation) FactoryItem {
+	t.Helper()
+	c := NewFactoryController(s, &cancelReconcileEffects{observation: obs}, func() time.Time { return item.Effects[len(item.Effects)-1].CreatedAt.Add(time.Hour) })
+	if _, err := c.reconcile(context.Background(), item, false, ""); err != nil {
+		var wait *factoryForgeWait
+		if !errors.As(err, &wait) {
+			t.Fatalf("reconcile: %v", err)
+		}
+	}
+	got, err := s.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// TestAMergeSettlesAnUncertainSetDraft covers E1 for a draft step: the item's
+// own pull request merged, so whether the step ran no longer matters. The step
+// completes, the recovery decision goes and one draft_step_merged event is
+// written.
+func TestAMergeSettlesAnUncertainSetDraft(t *testing.T) {
+	now := time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC)
+	s, item := mergedStepItem(t, "set_draft", nil)
+	got := reconcileMergedStep(t, s, item, mergedReadyObservation(item.PRs[0], now))
+
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "completed" || last.Outcome == nil || !last.Outcome.Confirmed {
+		t.Fatalf("the merged draft step was not settled: %+v", last)
+	}
+	const want = "the pull request merged, so whether the set_draft step ran no longer matters"
+	if last.Outcome.Error != want {
+		t.Fatalf("the merged draft step's outcome = %q, want %q", last.Outcome.Error, want)
+	}
+	if got.Decision != nil {
+		t.Fatalf("the merge left a decision open: %+v", got.Decision)
+	}
+	count := 0
+	for _, h := range got.History {
+		if h.Kind == "draft_step_merged" {
+			count++
+			if h.EffectID != last.ID || h.Message != want {
+				t.Fatalf("the draft_step_merged event = %+v, want the step's id and message", h)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("draft_step_merged events = %d, want 1: %+v", count, got.History)
+	}
+}
+
+// TestAMergeSettlesAnUncertainSetReady covers E1 for a ready step whose merged
+// pull request no longer matches the head the step expected: the merge settles
+// it anyway.
+func TestAMergeSettlesAnUncertainSetReady(t *testing.T) {
+	now := time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC)
+	s, item := mergedStepItem(t, "set_ready", func(dst *FactoryItem) {
+		dst.Effects[len(dst.Effects)-1].ExpectedHead = "another-head"
+	})
+	got := reconcileMergedStep(t, s, item, mergedReadyObservation(item.PRs[0], now))
+
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "completed" || last.Outcome == nil || !last.Outcome.Confirmed {
+		t.Fatalf("the merged ready step was not settled: %+v", last)
+	}
+	const want = "the pull request merged, so whether the set_ready step ran no longer matters"
+	if last.Outcome.Error != want {
+		t.Fatalf("the merged ready step's outcome = %q, want %q", last.Outcome.Error, want)
+	}
+	if got.Decision != nil {
+		t.Fatalf("the merge left a decision open: %+v", got.Decision)
+	}
+	found := false
+	for _, h := range got.History {
+		if h.Kind == "draft_step_merged" && h.EffectID == last.ID && h.Message == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no draft_step_merged event for the settled ready step: %+v", got.History)
+	}
+}
+
+// TestAnotherPullRequestsMergeSettlesNothing covers E4: a merged pull request
+// with another number is not the item's own, so the step stays uncertain.
+func TestAnotherPullRequestsMergeSettlesNothing(t *testing.T) {
+	now := time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC)
+	s, item := mergedStepItem(t, "set_draft", nil)
+	merged := item.PRs[0]
+	merged.Number = 8
+	obs := mergedReadyObservation(merged, now)
+	got := reconcileMergedStep(t, s, item, obs)
+
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "uncertain" || last.Outcome != nil {
+		t.Fatalf("another pull request's merge settled the step: %+v", last)
+	}
+	if got.Decision == nil || got.Decision.Kind != "recovery" {
+		t.Fatalf("another pull request's merge cleared the decision: %+v", got.Decision)
+	}
+	for _, h := range got.History {
+		if h.Kind == "draft_step_merged" {
+			t.Fatalf("another pull request's merge wrote a draft_step_merged event: %+v", h)
+		}
+	}
+}
+
+// TestAnUnreadPullRequestSettlesNothing covers E4: an observation that could
+// not be read leaves the step uncertain even when it carries a merged PR.
+func TestAnUnreadPullRequestSettlesNothing(t *testing.T) {
+	now := time.Date(2027, 1, 2, 9, 0, 0, 0, time.UTC)
+	s, item := mergedStepItem(t, "set_draft", nil)
+	obs := mergedReadyObservation(item.PRs[0], now)
+	obs.Error = "forge refused the saved token"
+	got := reconcileMergedStep(t, s, item, obs)
+
+	last := got.Effects[len(got.Effects)-1]
+	if last.Status != "uncertain" || last.Outcome != nil {
+		t.Fatalf("an unread pull request settled the step: %+v", last)
+	}
+	for _, h := range got.History {
+		if h.Kind == "draft_step_merged" {
+			t.Fatalf("an unread pull request wrote a draft_step_merged event: %+v", h)
+		}
+	}
+}

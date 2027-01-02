@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,12 @@ import 'support/source.dart';
 
 /// design-system.md §11: a kit component missing from the gallery, or a
 /// gallery golden that differs in light or dark, fails here.
+///
+/// Every gallery section is pictured on its own, light and dark, in
+/// `goldens/gallery/<slug>_<light|dark>.png`, so a change to one component
+/// touches only the sections that draw it. The open menu and the open sheet
+/// keep whole-window pictures. A renamed or removed section's old files are
+/// not deleted by the tests; delete them by hand.
 ///
 /// **The goldens are pinned to Linux.** They are drawn with the bundled
 /// Geist fonts, and the test engine rasterizes a font through the host's
@@ -51,15 +58,67 @@ void main() {
     expect(missing, isEmpty, reason: 'not drawn by the gallery: $missing');
   });
 
+  testWidgets('every gallery picture belongs to a section', (tester) async {
+    await _pumpGallery(tester, Brightness.light);
+    // The section names come from the gallery itself, so a renamed or removed
+    // section leaves its old files behind as strays.
+    final slugs = [
+      for (final section in tester.widgetList<GallerySection>(
+        find.byType(GallerySection),
+      ))
+        gallerySlug(section.name),
+    ];
+    final expected = {
+      for (final slug in slugs) ...{'${slug}_light.png', '${slug}_dark.png'},
+    };
+    final dir = Directory('test/goldens/gallery');
+    final found = dir.existsSync()
+        ? {
+            for (final entity in dir.listSync())
+              if (entity is File) entity.uri.pathSegments.last,
+          }
+        : <String>{};
+    expect(
+      found.difference(expected),
+      isEmpty,
+      reason:
+          'a picture belongs to no section: '
+          '${(found.difference(expected).toList()..sort()).join(', ')}',
+    );
+    expect(
+      expected.difference(found),
+      isEmpty,
+      reason:
+          'a section has no picture: '
+          '${(expected.difference(found).toList()..sort()).join(', ')}',
+    );
+  });
+
   for (final (name, brightness) in [
     ('light', Brightness.light),
     ('dark', Brightness.dark),
   ]) {
-    testWidgets('the gallery matches its $name golden', (tester) async {
+    testWidgets('each gallery section matches its $name picture', (
+      tester,
+    ) async {
       await _pumpGallery(tester, brightness, fullHeight: true, hoverGrip: true);
-      await expectLater(
-        find.byKey(_shot),
-        matchesGoldenFile('goldens/gallery_$name.png'),
+      final sections = tester
+          .widgetList<GallerySection>(find.byType(GallerySection))
+          .toList();
+      final failed = <String>[];
+      for (final section in sections) {
+        final slug = gallerySlug(section.name);
+        final matched = await _compareSection(
+          tester,
+          section,
+          'goldens/gallery/${slug}_$name.png',
+        );
+        if (!matched) failed.add(section.name);
+      }
+      expect(
+        failed,
+        isEmpty,
+        reason: 'sections that differ in $name: ${failed.join(', ')}',
       );
     }, skip: !goldenHost ? true : null);
 
@@ -105,6 +164,43 @@ void main() {
 }
 
 const _shot = ValueKey('gallery');
+
+/// Compares one section's picture with [golden] and says whether it matched.
+/// A mismatch is caught here so every differing section is named at once
+/// (matchesGoldenFile reports its failure through the test binding, so it
+/// cannot be caught per section inside one test).
+Future<bool> _compareSection(
+  WidgetTester tester,
+  GallerySection section,
+  String golden,
+) async {
+  final matched = await tester.runAsync<bool>(() async {
+    final element = find
+        .byKey(GallerySection.pictureKey(section.name))
+        .evaluate()
+        .single;
+    final image = await captureImage(element);
+    try {
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (bytes == null) return false;
+      final data = bytes.buffer.asUint8List();
+      if (autoUpdateGoldenFiles) {
+        await goldenFileComparator.update(Uri.parse(golden), data);
+        return true;
+      }
+      try {
+        return await goldenFileComparator.compare(data, Uri.parse(golden));
+      } on FlutterError {
+        return false;
+      } on TestFailure {
+        return false;
+      }
+    } finally {
+      image.dispose();
+    }
+  });
+  return matched ?? false;
+}
 
 /// Supporting pieces the gallery shows by being built on them rather than
 /// naming them: it is pumped under `EmberApp`, and `Press` is inside every

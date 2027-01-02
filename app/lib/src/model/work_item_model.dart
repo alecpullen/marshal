@@ -2396,13 +2396,21 @@ List<Ask> asksOf(
     final stackCount = stack.length;
     final bottomOfStack = stack.isNotEmpty && stack.first.id == item.id;
     final stackLabel = 'Merge stack ($stackCount)';
+    final stackFinish =
+        order.blocked &&
+        stackCount >= 2 &&
+        !bottomOfStack &&
+        merging == null &&
+        !stackRunning;
     asks.add(
       Ask(
         host: host,
         id: '${item.id}:completion',
         kind: AskKind.completion,
         thread: thread,
-        title: order.blocked
+        title: stackFinish
+            ? stackReadyTitle(order)
+            : order.blocked
             ? 'The work is ready and merges after ${order.names}'
             : order.retargeting
             ? 'The pull request is moving onto ${order.targetBranch}'
@@ -2413,11 +2421,13 @@ List<Ask> asksOf(
             : stoppedMergeOf(item) == null
             ? readyAskTitle
             : mergeFailedAskTitle,
-        body: [
-          completionDetail(item),
-          if (order.mergeNote != null) order.mergeNote!,
-          if (dependents.isNotEmpty) dependentsNote(dependents),
-        ].join('\n'),
+        body: stackFinish
+            ? stackReadyBody(order)
+            : [
+                completionDetail(item),
+                if (order.mergeNote != null) order.mergeNote!,
+                if (dependents.isNotEmpty) dependentsNote(dependents),
+              ].join('\n'),
         actions: merging != null || stackRunning
             ? const []
             : stackCount >= 2
@@ -2463,6 +2473,14 @@ List<Ask> asksOf(
     );
   }
   return List.unmodifiable(asks);
+}
+
+/// Whether [ask] is the finish of an item built on others that are all ready:
+/// its card is short and keeps its own buttons (IW3).
+bool isStackFinish(Ask ask) {
+  if (ask.kind != AskKind.completion || ask.actions.isEmpty) return false;
+  final first = ask.actions.first;
+  return first.primary && first.label.startsWith('Merge stack (');
 }
 
 /// The explain the decision ask [askID] is drawn from, or null when the ask

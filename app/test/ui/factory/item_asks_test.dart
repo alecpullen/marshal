@@ -2547,6 +2547,156 @@ void main() {
     );
   });
 
+  FactoryStack stackOn(List<String> needs) => FactoryStack.fromJson({
+    'baseBranch': 'marshal/factory/${needs.first.substring(0, 8)}',
+    'kind': 'need',
+    'state': 'stacked',
+    'needs': [
+      for (final id in needs)
+        {'itemId': id, 'headSha': 'head-$id', 'merged': false},
+    ],
+  });
+
+  FactoryItem stackItem(
+    String id,
+    String title, {
+    String state = 'ready',
+    List<String> needs = const [],
+    int number = 16,
+  }) => factoryItem(
+    id: id,
+    title: title,
+    state: state,
+    needs: needs,
+    stack: needs.isEmpty ? null : stackOn(needs),
+    prs: [
+      factoryPR(
+        number: number,
+        baseRef: needs.isEmpty ? 'main' : 'marshal/factory/8daf8119',
+      ),
+    ],
+  );
+
+  StackMergeModel stackMergeModel(String id) => StackMergeModel(
+    itemID: id,
+    initialPreview: const FactoryStackPreview(rows: []),
+    preview: (_) async => const FactoryStackPreview(rows: []),
+    merge: (_) async => const FactoryStackMergeAnswer(id: 'stack-1', items: []),
+  );
+
+  Future<void> pumpStack(
+    WidgetTester tester,
+    FactoryItem top,
+    List<FactoryItem> items,
+  ) => pumpKit(
+    tester,
+    ItemAsks(
+      item: WorkItemView.of('local', top, items: items),
+      now: now,
+      onOpenItem: (_) {},
+      stackMergeFor: stackMergeModel,
+    ),
+    width: 900,
+    height: 1600,
+  );
+
+  testWidgets('a ready stack\u2019s card names the other item without its ID', (
+    tester,
+  ) async {
+    const baseID = 'bbbbbbbb0b1c2d3e4f5061728394a5b';
+    final base = stackItem(baseID, 'Search remembers its filters');
+    final top = stackItem(
+      'aaaaaaaa0b1c2d3e4f5061728394a5b',
+      'Filters can be shared',
+      needs: [baseID],
+      number: 17,
+    );
+    await pumpStack(tester, top, [base, top]);
+
+    expect(
+      find.text(
+        'It is built on \u201cSearch remembers its filters\u201d, which has '
+        'not merged yet',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text('That one is ready too. Merge stack merges them in order.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('bbbbbbbb'), findsNothing);
+  });
+
+  testWidgets('its Merge stack button is in the card, and it lists no rows', (
+    tester,
+  ) async {
+    const baseID = 'bbbbbbbb0b1c2d3e4f5061728394a5b';
+    final base = stackItem(baseID, 'Search remembers its filters');
+    final top = stackItem(
+      'aaaaaaaa0b1c2d3e4f5061728394a5b',
+      'Filters can be shared',
+      needs: [baseID],
+      number: 17,
+    );
+    await pumpStack(tester, top, [base, top]);
+
+    expect(find.widgetWithText(Btn, 'Merge stack (2)'), findsOneWidget);
+    expect(find.byType(RowItem), findsNothing);
+    expect(find.text('Its merge comes before this work'), findsNothing);
+  });
+
+  testWidgets('two needs are named together, in the plural', (tester) async {
+    const baseID = 'bbbbbbbb0b1c2d3e4f5061728394a5b';
+    const secondID = 'cccccccc0b1c2d3e4f5061728394a5b';
+    final base = stackItem(baseID, 'Search remembers its filters', number: 16);
+    final second = stackItem(secondID, 'The second base', number: 17);
+    final top = stackItem(
+      'aaaaaaaa0b1c2d3e4f5061728394a5b',
+      'Filters can be shared',
+      needs: [baseID, secondID],
+      number: 18,
+    );
+    await pumpStack(tester, top, [base, second, top]);
+
+    expect(
+      find.text(
+        'It is built on \u201cSearch remembers its filters\u201d and \u201cThe '
+        'second base\u201d, which have not merged yet',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Those are ready too. Merge stack merges them in order.'),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(Btn, 'Merge stack (3)'), findsOneWidget);
+  });
+
+  testWidgets('an item whose need is not ready keeps the longer card', (
+    tester,
+  ) async {
+    const baseID = 'bbbbbbbb0b1c2d3e4f5061728394a5b';
+    final base = stackItem(
+      baseID,
+      'Search remembers its filters',
+      state: 'implementing',
+    );
+    final top = stackItem(
+      'aaaaaaaa0b1c2d3e4f5061728394a5b',
+      'Filters can be shared',
+      needs: [baseID],
+      number: 17,
+    );
+    await pumpStack(tester, top, [base, top]);
+
+    expect(find.textContaining('It is built on'), findsNothing);
+    expect(
+      find.textContaining('The work is ready and merges after'),
+      findsOneWidget,
+    );
+    expect(find.text('Its merge comes before this work'), findsOneWidget);
+  });
+
   testWidgets('a running stack draws its progress card in place of the '
       'completion ask', (tester) async {
     const progress = StackProgress(

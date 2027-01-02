@@ -668,6 +668,7 @@ class ItemAskController extends ChangeNotifier {
   /// findings, and none of a question's choices.
   List<model.AskAction> lifted(model.Ask ask) {
     if (!_w.liftHeader) return const [];
+    if (isStackFinish(ask)) return const [];
     final asks = _genericAsks;
     if (asks.isEmpty || asks.first.id != ask.id) return const [];
     if (_keepsChoices(ask)) return const [];
@@ -955,7 +956,9 @@ class ItemAskController extends ChangeNotifier {
     final convergence = _convergenceOf(ask);
     final explain = stopExplainOf(_w.item, ask.id);
     final order = explain == null ? _mergeOrderOf(ask) : null;
-    final orderDetail = order == null ? null : _mergeOrderDetail(order);
+    final orderDetail = order == null || isStackFinish(ask)
+        ? null
+        : _mergeOrderDetail(order);
     // The answer field is the card's own, inside its border and ahead of the
     // action it enables (§5): a field drawn under the card asks for an answer
     // outside the room the question was given.

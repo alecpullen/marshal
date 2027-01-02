@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/shell/bar_fixed.dart';
 import 'package:marshal_app/src/ui/shell/host_switcher.dart';
+import 'package:marshal_app/src/ui/factory/work_item_header.dart';
 import 'package:marshal_app/src/ui/inference/inference_button.dart';
 import 'package:marshal_app/src/ui/shell/sidebar.dart';
 
@@ -198,9 +199,19 @@ void main() {
     expect(inBar(find.text('Work')), findsOneWidget);
     expect(inBar(find.textContaining('open')), findsNothing);
     expect(find.textContaining('open'), findsWidgets);
-    // The item's breadcrumb row: Work is the path, the project and the id are
-    // in the line under the title.
-    expect(find.text('wo-rebase'), findsOneWidget);
+    // The item's breadcrumb row: Work is the path, and the id is not on the
+    // page: it is copied from the header's menu.
+    expect(find.text('wo-rebase'), findsNothing);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(WorkItemHeader),
+        matching: find.byTooltip('More actions'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Copy ID'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
 
     // The host row of the places built per host.
     for (final name in ['settings', 'library', 'automations']) {

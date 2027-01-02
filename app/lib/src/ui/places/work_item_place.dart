@@ -15,6 +15,7 @@ import '../../model/item_overview_store.dart';
 import '../../model/item_pictures_model.dart';
 import '../../model/model_choices.dart';
 import '../../model/model_words.dart';
+import '../../model/order_model.dart' show defaultRoleWords;
 import '../../model/parked_transcript_store.dart';
 import '../../model/place.dart';
 import '../../model/pulls_model.dart';
@@ -27,6 +28,7 @@ import '../../model/thread_view_state.dart';
 import '../../model/work_item_model.dart';
 import '../factory/hold_sheets.dart';
 import '../factory/item_asks.dart' show WorkItemAskDraft;
+import '../factory/item_model_sheet.dart';
 import '../factory/merge_run_sheet.dart' show askMergeRunChoice;
 import '../factory/revision_sheet.dart';
 import '../factory/route_change_sheet.dart';
@@ -59,6 +61,7 @@ class WorkItemPlace extends StatefulWidget {
     this.onOpenItem,
     this.onOpenOrder,
     this.readModels,
+    this.readAgents,
     this.onSetEdges,
     this.onOpenAudit,
     this.onAskMarshal,
@@ -144,6 +147,10 @@ class WorkItemPlace extends StatefulWidget {
   /// what a retry may route the implementer to. Null leaves the current
   /// profile the retry's only choice (factory decision 7).
   final Future<List<ModelChoice>> Function()? readModels;
+
+  /// The host's external agents by name, read once when the screen opens, for
+  /// the item's route sheet. Null offers models only.
+  final Future<List<String>> Function()? readAgents;
 
   /// Opens the edges sheet for this order (queue spec §5.1). Null leaves the
   /// action off a build that reads no queue, rather than offering a sheet that
@@ -291,6 +298,9 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
   /// never reads it again (factory decision 7).
   List<ModelChoice> _models = const [];
 
+  /// The host's external agents, read with [_models].
+  List<String> _agents = const [];
+
   /// The item's project's backlog, built when the screen first draws, and the
   /// root it was built for: an item never moves between projects, so it is
   /// built once.
@@ -334,6 +344,14 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       unawaited(
         read().then<void>((models) {
           if (mounted) setState(() => _models = models);
+        }, onError: (Object _) {}),
+      );
+    }
+    final readAgents = widget.readAgents;
+    if (readAgents != null) {
+      unawaited(
+        readAgents().then<void>((agents) {
+          if (mounted) setState(() => _agents = agents);
         }, onError: (Object _) {}),
       );
     }
@@ -445,6 +463,10 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       _secondLookKey = reviewKey;
       if (reviewKey.isNotEmpty) unawaited(secondLook.read());
     }
+    // Where a priority's work goes is only said for an item on a host pool,
+    // and only once the host's routing has been read.
+    final routing = StudioScope.maybeOf(context)?.attention.inference
+        ?.routingFor(host);
     final view = WorkItemView.of(
       host,
       item,
@@ -460,6 +482,7 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
       callerState: store.callerStateOf(host),
       merge: store.mergePhaseFor(host, item.id),
       secondLook: secondLook?.value,
+      pools: routing?.settings?.settings.providerPools ?? const [],
     );
     // Who is asking decides what a held item offers (factory hold D18).
     if (item.hold != null && store.callerStateOf(host) == CallerState.loading) {
@@ -486,10 +509,6 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
                 ? relativeAge(usageReadAt, widget.now ?? DateTime.now())
                 : null,
           );
-    // Where a priority's work goes is only said for an item on a host pool,
-    // and only once the host's routing has been read.
-    final routing = StudioScope.maybeOf(context)?.attention.inference
-        ?.routingFor(host);
     final words = priorityOrderWords(routing, view.ordersPool);
     final orderOf = words == null
         ? null
@@ -810,10 +829,69 @@ class _WorkItemPlaceState extends State<WorkItemPlace> {
                 shareRole,
               ),
             ),
+      onChangeModel: (role, follows) =>
+          unawaited(_changeModel(context, host, view, role, follows)),
       shareWindow: (shareDay?.window ?? '').toLowerCase(),
       shareUntil: shareReading == null || shareDay == null
           ? null
           : shareUntilWords(shareReading, widget.now ?? DateTime.now()),
+    );
+  }
+
+  /// Opens who does [role] on one item, or gives it back to the default.
+  Future<void> _changeModel(
+    BuildContext context,
+    String host,
+    WorkItemView view,
+    RouteRole role,
+    bool follows,
+  ) async {
+    final item = widget.factory.byId(host, view.id);
+    if (item == null) return;
+    final config = item.approvals.isEmpty
+        ? item.draft.config
+        : item.approvals.last.config;
+    final spec = RouteSpec.of(switch (role) {
+      RouteRole.implementer => config.implementerRouting,
+      RouteRole.reviewer => config.reviewerRouting,
+      RouteRole.followUpReviewer => config.followUpReviewerRouting,
+    });
+    final routing = StudioScope.maybeOf(context)?.attention.inference
+        ?.routingFor(host);
+    await showItemModelSheet(
+      context,
+      role: role,
+      follows: follows,
+      defaultWords: defaultRoleWords(routing, role, view.projectRoot),
+      current: spec.model,
+      currentThinking: spec.thinking,
+      currentAgent: spec.agent,
+      agents: _agents,
+      models: _models,
+      onDefault: () async {
+        // A follow-up reviewer is given back through the reviewer's default
+        // role; the daemon has no host default for it alone.
+        final defaultRole = role == RouteRole.followUpReviewer
+            ? RouteRole.reviewer
+            : role;
+        await widget.factory.giveDefault(host, defaultRole, [view.id]);
+      },
+      onModel: (model, thinking) async {
+        await widget.factory.repointItem(
+          host,
+          view.id,
+          roles: {role: RouteSpec(model: model, thinking: thinking)},
+        );
+        await widget.factory.refresh(host);
+      },
+      onAgent: (agent) async {
+        await widget.factory.repointItem(
+          host,
+          view.id,
+          roles: {role: RouteSpec(agent: agent)},
+        );
+        await widget.factory.refresh(host);
+      },
     );
   }
 

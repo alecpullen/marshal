@@ -78,12 +78,12 @@ InferenceRouting inferenceRouting({
       fields: {
         'implementerPool': const FactoryDefaultField(
           value: 'factory',
-          source: 'project',
+          source: 'projectFactoryDefaults',
         ),
         if (reviewerPool.isNotEmpty)
           'reviewerPool': FactoryDefaultField(
             value: reviewerPool,
-            source: 'project',
+            source: 'projectFactoryDefaults',
           ),
       },
     ),

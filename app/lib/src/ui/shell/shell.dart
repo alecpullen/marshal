@@ -61,7 +61,12 @@ import '../../model/thread_view_state.dart';
 import '../../model/tui_command.dart';
 import '../../model/worker_follow.dart';
 import '../../model/work_item_model.dart'
-    show WorkItemView, isHistoricalItem, retryModelChoices, threadOfItem;
+    show
+        WorkItemView,
+        isHistoricalItem,
+        retryAgentNames,
+        retryModelChoices,
+        threadOfItem;
 import '../floor/floor_screen.dart';
 import '../marshal/talk_page.dart';
 import '../floor/worker_page.dart';
@@ -221,6 +226,7 @@ class Shell extends StatefulWidget {
     required this.place,
     required this.content,
     required this.onSelect,
+    this.onReplace,
     this.state,
     this.now,
     this.onRetry,
@@ -295,6 +301,10 @@ class Shell extends StatefulWidget {
 
   /// Opens a place.
   final void Function(Place place) onSelect;
+
+  /// Opens a place in place of the one on screen, with no step in the history:
+  /// what the Marshal page does when its bare place resolves to a thread.
+  final void Function(Place place)? onReplace;
 
   /// The fleet's data state, when it is not ready (§7). The sidebar is still
   /// drawn; the content area says what the state is.
@@ -901,6 +911,7 @@ class _ShellState extends State<Shell> {
 
   PlaceNavigation get _navigation => PlaceNavigation(
     go: (place) => _leave(() => widget.onSelect(place)),
+    replace: widget.onReplace,
     unsaved: widget.unsaved,
     host: _host,
   );
@@ -1075,7 +1086,7 @@ class _ShellState extends State<Shell> {
             () => widget.onSelect(
               place.documents
                   ? Place.talk(host: place.host, id: place.talk)
-                  : const Place.marshal(),
+                  : const Place.threads(),
             ),
           ),
           title: place.talk!.isEmpty ? 'New thread' : page?.title ?? 'Thread',
@@ -1708,6 +1719,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   /// Where the person is in each phone tab (Studio redesign D15): the shell's
   /// tab bar and Android's Back read the same stacks.
   final _phoneTabs = PhoneTabs();
+
+  /// The Marshal page on screen, as the device remembers it (marshal-page P4),
+  /// and the minute that keeps its time fresh while it stays there.
+  Place? _marshalSeenPlace;
+  Timer? _marshalSeenTick;
 
   /// What a person has typed on each item's asks, so the pane, the list's
   /// sheet and the item's page hold one answer.
@@ -2464,6 +2480,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     widget.services.fleet.store.removeListener(_pruneQueues);
     _tuiNoticeTimer?.cancel();
     _drainReread?.cancel();
+    _marshalSeenTick?.cancel();
+    _marshalSeenTick = null;
+    _stampMarshal();
     _unsaved.dispose();
     for (final queue in _laneQueues) {
       queue.removeListener(_lanesChanged);
@@ -2484,6 +2503,43 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // no other owner, so it ends with the shell that reads it.
     widget.services.factory.outline?.dispose();
     super.dispose();
+  }
+
+  /// Remembers the Marshal page on screen now, or the one just left
+  /// (marshal-page P2, P4). A place outside Marshal stamps the page left and
+  /// remembers nothing of its own; the Marshal page stays fresh on a minute's
+  /// tick for as long as it is on screen.
+  void _marshalOn(Place place) {
+    final desk = widget.services.talks;
+    if (desk == null) return;
+    // A hidden window is not showing the page, whatever it rebuilds behind the
+    // scenes: a fleet or thread update must not restamp it as fresh while the
+    // person is away (marshal-page P4). Returning from the background re-arms
+    // it after clearing the flag.
+    if (_backgrounded) return;
+    if (place.kind != PlaceKind.marshal) {
+      final left = _marshalSeenPlace;
+      if (left == null) return;
+      _marshalSeenPlace = null;
+      _marshalSeenTick?.cancel();
+      _marshalSeenTick = null;
+      desk.returning.seen(left);
+      return;
+    }
+    if (_marshalSeenPlace == place) return;
+    _marshalSeenPlace = place;
+    desk.returning.seen(place);
+    _marshalSeenTick?.cancel();
+    _marshalSeenTick = Timer.periodic(const Duration(minutes: 1), (_) {
+      final at = _marshalSeenPlace;
+      if (at != null) desk.returning.seen(at);
+    });
+  }
+
+  /// Stamps the Marshal page the window was on when it was hidden.
+  void _stampMarshal() {
+    final at = _marshalSeenPlace;
+    if (at != null) widget.services.talks?.returning.seen(at);
   }
 
   /// The app left the foreground, or came back to it.
@@ -2518,6 +2574,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       if (state == AppLifecycleState.paused ||
           state == AppLifecycleState.hidden) {
         _backgrounded = true;
+        // The window is hidden: the Marshal page was left when it stopped
+        // being seen (marshal-page P4). The minute tick stops too, so a hidden
+        // window does not keep stamping the page as fresh.
+        _stampMarshal();
+        _marshalSeenPlace = null;
+        _marshalSeenTick?.cancel();
+        _marshalSeenTick = null;
       }
       return;
     }
@@ -2525,6 +2588,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     // is dialled when a window is clicked or a tab returned to.
     if (!_backgrounded) return;
     _backgrounded = false;
+    // The Marshal page is on screen again: stamp it and start the tick again.
+    _marshalOn(_place);
     unawaited(_resumed());
   }
 
@@ -2725,6 +2790,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             // An old link to a work item's thread is Work with that item (W6).
             if (itemPage && !_phone) _moveToWork(place);
             _phoneTabs.visit(place, workItem: itemPage);
+            // What the Marshal page shows is what the next visit opens on
+            // (marshal-page P4), remembered after the frame so a build writes
+            // nothing.
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _marshalOn(place);
+            });
             final shell = Shell(
               onWarm: widget.services.fleet.warm,
               projectFilter: _floorProjectFilter,
@@ -2743,6 +2814,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               state: place.kind == PlaceKind.floor ? null : _state(store),
               content: (navigation) => _content(place, nav, navigation),
               onSelect: _go,
+              onReplace: _replacePlace,
               onRetry: _reread,
               now: store.now,
               unsaved: _unsaved,
@@ -3447,8 +3519,47 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return true;
   }
 
+  /// Whether [place] is the bare Marshal place, which opens on what the person
+  /// was doing (marshal-page P1 to P4).
+  bool _marshalBare(Place place) =>
+      place.kind == PlaceKind.marshal &&
+      place.host == null &&
+      place.id == null &&
+      place.talk == null &&
+      place.draft == null &&
+      !place.threadList;
+
+  /// Opens [next] in place of the place on screen, with no step in the
+  /// history: what the bare Marshal place resolves to when the page is loaded.
+  void _replacePlace(Place next) {
+    if (!mounted || _place == next) return;
+    setState(() => _place = next);
+    _writeAddress(next, replace: true);
+  }
+
+  /// Rewrites the bare Marshal place as what opens there, after the frame: the
+  /// last thread if it is recent, a new thread otherwise (marshal-page P1 to
+  /// P4). The address is replaced rather than added to, so Back does not land
+  /// on the bare place.
+  ///
+  /// While the threads that decide it are still being read it leaves the place
+  /// as it is: [TalkPlaceHost] draws the list until the threads arrive.
+  bool _movedToMarshal(Place place) {
+    if (!_marshalBare(place)) return false;
+    final desk = widget.services.talks;
+    if (desk == null) return false;
+    final next = desk.returning.destination();
+    if (next == null) return false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _place != place) return;
+      _replacePlace(next);
+    });
+    return true;
+  }
+
   Widget _placeContent(Place place, NavModel nav, PlaceNavigation navigation) {
     if (_movedToTalk(place)) return const SizedBox.shrink();
+    if (_movedToMarshal(place)) return const SizedBox.shrink();
     if (place.kind == PlaceKind.floor) {
       return WorkPlace(
         navigation: navigation,
@@ -3528,8 +3639,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       );
       final desk = widget.services.talks;
       if (desk == null) return watch(place);
+      // While the threads that decide what the bare place opens on are read,
+      // the list is the page, beside the loading message where it has room.
+      final shown = _marshalBare(place) ? const Place.threads() : place;
       return TalkPlaceHost(
-        place: place,
+        place: shown,
         desk: desk,
         navigation: navigation,
         watch: watch,
@@ -3738,6 +3852,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         root: root,
         host: host,
         build: build,
+        initialTab: switch (place.query['tab']) {
+          'backlog' => 1,
+          'automations' => 2,
+          'defaults' => 3,
+          'health' => 4,
+          _ => 0,
+        },
         marshalAccess: widget.services.marshal.marshalAccessFor,
         backlog: widget.services.factory.backlogFor,
         recallFor: widget.services.factory.recallFor,
@@ -4278,6 +4399,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       readModels: () => retryModelChoices(
         widget.services.attention.inbox.client(thread.host),
       ),
+      readAgents: () =>
+          retryAgentNames(widget.services.attention.inbox.client(thread.host)),
       // What the order needs, and what it may not run alongside (queue
       // spec §5.1): the edges are set in their own sheet.
       onSetEdges: widget.services.factory.queueFor == null
@@ -4874,10 +4997,20 @@ bool draftsScopeMoved({
 /// asks the unsaved-edit guard first, and the guard itself, so a place that
 /// edits watches the models it holds while it is mounted.
 class PlaceNavigation {
-  const PlaceNavigation({required this.go, required this.unsaved, this.host});
+  const PlaceNavigation({
+    required this.go,
+    this.replace,
+    required this.unsaved,
+    this.host,
+  });
 
   /// Opens a place, after asking about an unsaved edit when there is one.
   final void Function(Place place) go;
+
+  /// Opens a place in place of the one on screen, with no step in the history:
+  /// what the Marshal page does when the bare place resolves to a thread. Null
+  /// where nothing can replace the address, as in a fixture.
+  final void Function(Place place)? replace;
 
   /// The shell's one guard. A place watches the models it is editing when it
   /// mounts and drops them when it goes.
@@ -4950,6 +5083,7 @@ class _ProjectPlace extends StatefulWidget {
     this.removeProjectFor,
     this.onRemoved,
     this.onOpenWork,
+    this.initialTab = 0,
   });
 
   final String root;
@@ -5000,6 +5134,10 @@ class _ProjectPlace extends StatefulWidget {
   /// composer's Drafts menu opens one (queue spec §6.3). Null leaves the
   /// entry's sheet saying where the draft went.
   final void Function(DraftVersion draft)? onOpenDraft;
+
+  /// The tab the page opens on: Work is 0, Backlog 1, Automations 2,
+  /// Defaults 3, Health 4.
+  final int initialTab;
 
   @override
   State<_ProjectPlace> createState() => _ProjectPlaceState();
@@ -5108,6 +5246,7 @@ class _ProjectPlaceState extends State<_ProjectPlace> {
     ];
     return ProjectPage(
       model: _model,
+      initialTab: widget.initialTab,
       hostLabel: widget.host,
       recallFor: widget.recallFor,
       frictionFor: widget.frictionFor,

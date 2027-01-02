@@ -173,6 +173,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('InferencePanel', _inferencePanels()),
         ..._section('Segmented, Toggle, TickRow', _controls()),
         ..._section('OrderList', _orderLists()),
+        ..._section('GroupCard', _groupCards()),
         ..._section('AttentionLine', [
           AttentionLine(
             'Ollama is paused until 23:40. Its work is going to Openscale.',
@@ -3105,6 +3106,65 @@ class _GalleryState extends State<Gallery> {
         onRemove: (_) {},
         onChange: (_) {},
         onAdd: () {},
+      ),
+    ),
+  ];
+
+  List<Widget> _groupCards() => [
+    _narrow(
+      Layout.inference,
+      GroupCard(
+        name: 'DeepSeek V4.1 Flash',
+        shared: true,
+        onEdit: _nothing,
+        onShared: (_) {},
+        onKeep: (_) {},
+        onRemove: (_) {},
+        rows: const [
+          GroupCardRow(
+            provider: 'Ollama Cloud',
+            model: 'deepseek-v4.1-flash:1214',
+            words: '34% of today\u2019s share left',
+            fraction: 0.34,
+            note: '2 working',
+          ),
+          GroupCardRow(
+            provider: 'Opencode Go',
+            model: 'deepseek-v4.1-flash',
+            words: '92% of today\u2019s share left',
+            fraction: 0.92,
+            next: true,
+          ),
+          GroupCardRow(
+            provider: 'Openscale',
+            model: 'deepseek/deepseek-v4.1-flash',
+            words: 'No usage limit',
+            lanes: 2,
+            busy: 2,
+            note: 'Both lanes busy',
+          ),
+        ],
+      ),
+    ),
+    _narrow(
+      Layout.inference,
+      GroupCard(
+        name: 'DeepSeek V4.1 Flash',
+        shared: false,
+        onEdit: _nothing,
+        onShared: (_) {},
+        onKeep: (_) {},
+        onRemove: (_) {},
+        rows: const [
+          GroupCardRow(
+            provider: 'Opencode Go',
+            model: 'deepseek-v4.1-flash',
+            words: 'Does not say what is left',
+            warning:
+                'Opencode Go now serves build 0105 here. This group was made '
+                'with 1214.',
+          ),
+        ],
       ),
     ),
   ];

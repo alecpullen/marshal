@@ -34,6 +34,14 @@ class WorkItemMaker {
       ? item.draft.config
       : item.approvals.last.config;
   WorkItemMaker side(String kind, Object? routing, String? pool) {
+    final spec = RouteSpec.of(routing);
+    if (spec.agent.isNotEmpty) return WorkItemMaker(spec.label);
+    if (spec.model.isNotEmpty) {
+      return WorkItemMaker(
+        modelName(spec.model),
+        detail: _providerAndEffort(spec.model, spec.thinking.trim()),
+      );
+    }
     final found = newestPoolRouteOf(item, kind);
     if (found != null) {
       final route = found.route;
@@ -44,14 +52,6 @@ class WorkItemMaker {
           route.thinking?.trim() ?? '',
           defaultEffort: true,
         ),
-      );
-    }
-    final spec = RouteSpec.of(routing);
-    if (spec.agent.isNotEmpty) return WorkItemMaker(spec.label);
-    if (spec.model.isNotEmpty) {
-      return WorkItemMaker(
-        modelName(spec.model),
-        detail: _providerAndEffort(spec.model, spec.thinking.trim()),
       );
     }
     final named = (pool ?? '').trim();

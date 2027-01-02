@@ -92,6 +92,7 @@ import 'src/model/talk_desk.dart';
 import 'src/model/thread_ref.dart' as threads;
 import 'src/model/disk_model.dart';
 import 'src/model/inference_model.dart';
+import 'src/model/model_choices.dart';
 import 'src/model/order_model.dart';
 import 'src/model/usage_model.dart';
 import 'src/model/watches_model.dart';
@@ -2026,6 +2027,21 @@ class _Sections {
           order: models.order,
           host: host,
           state: state,
+          onOpenProject: (root) => _open?.call(
+            Place(
+              PlaceKind.project,
+              host: host,
+              id: root,
+              query: const {'tab': 'defaults'},
+            ),
+          ),
+          reachFor: (side, except) => models.factoryStore.defaultReach(
+            host,
+            side == OrderSide.builds
+                ? RouteRole.implementer
+                : RouteRole.reviewer,
+            except: except,
+          ),
         ),
         SettingsSectionKind.notifications: (state) =>
             NotificationsSection(model: models.notifications, state: state),
@@ -2160,7 +2176,7 @@ class _Settings {
     BridgeClient client, {
     required this.host,
     required this.store,
-    required FactoryStore factoryStore,
+    required this.factoryStore,
     required this.preferences,
     required HostRegistry registry,
     required UrlHosts urlHosts,
@@ -2274,6 +2290,9 @@ class _Settings {
   }
 
   final FleetStore store;
+
+  /// The factory store the *Who does the work* sheet counts live items in.
+  final FactoryStore factoryStore;
   final GeneralPreferences preferences;
   final HostsModel hosts;
 

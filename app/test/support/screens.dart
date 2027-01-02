@@ -181,6 +181,9 @@ import 'package:marshal_app/src/ui/settings/subscription_sheet.dart';
 import 'package:marshal_app/src/ui/settings/environment_designer.dart';
 import 'package:marshal_app/src/ui/settings/environments_section.dart';
 import 'package:marshal_app/src/ui/settings/order_add_sheet.dart';
+import 'package:marshal_app/src/ui/settings/order_tier_sheet.dart';
+import 'package:marshal_app/src/ui/settings/model_group_sheet.dart';
+import 'package:marshal_app/src/ui/settings/default_role_sheet.dart';
 import 'package:marshal_app/src/ui/settings/factory_section.dart';
 import 'package:marshal_app/src/ui/settings/general_section.dart';
 import 'package:marshal_app/src/ui/settings/host_grants_block.dart';
@@ -250,6 +253,7 @@ import 'package:marshal_app/src/ui/factory/recovery_form.dart'
     show RecoveryChoice;
 import 'package:marshal_app/src/ui/factory/route_change_sheet.dart';
 import 'package:marshal_app/src/ui/factory/run_screen.dart';
+import 'package:marshal_app/src/ui/factory/item_model_sheet.dart';
 import 'package:marshal_app/src/ui/factory/work_item_screen.dart';
 import 'package:marshal_app/src/ui/inbox/answerable_ask.dart';
 import 'package:marshal_app/src/ui/thread/plan_handoff_sheet.dart';
@@ -274,6 +278,7 @@ import 'package:marshal_app/src/ui/new_work/project_composer.dart';
 import '../model/support.dart'
     show
         agent,
+        factoryApproval,
         factoryCheck,
         factoryCI,
         factoryEffect,
@@ -6941,6 +6946,46 @@ final screens = <ScreenCase>[
         ),
     },
   ),
+  ScreenCase(
+    name: 'work item · who does the work · default',
+    ready: () => _itemModelScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _itemModelScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · who does the work · chosen model',
+    ready: () => _itemModelScreen(variant: 'chosen'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _itemModelScreen(state: kind, variant: 'chosen'),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · who does the work · review waits for its provider',
+    ready: () => _itemModelScreen(variant: 'review'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _itemModelScreen(state: kind, variant: 'review'),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · who does the work · sheet',
+    ready: () => _itemModelSheetScreen(),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _itemModelScreen(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'work item · who does the work · sheet with a chosen model',
+    ready: () => _itemModelSheetScreen(follows: false, currentThinking: 'low'),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _itemModelScreen(state: kind, variant: 'chosen'),
+    },
+  ),
   // The same order with nothing left for a person: no heading and nothing
   // counted, which is the page every item drew before the list existed.
   ScreenCase(
@@ -8894,6 +8939,78 @@ final screens = <ScreenCase>[
     states: {
       for (final kind in requiredStates)
         kind: () => _settings(section: 4, state: kind, inferenceTab: 1),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · inference · order · groups',
+    ready: () => _groupOrder(),
+    states: {
+      for (final kind in requiredStates) kind: () => _groupOrder(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · inference · order · build moved',
+    ready: () => _groupOrder(moved: true),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _groupOrder(state: kind, moved: true),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · inference · order · no groups',
+    ready: () => _groupOrder(withGroup: false),
+    states: {
+      for (final kind in requiredStates)
+        kind: () => _groupOrder(state: kind, withGroup: false),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · inference · group sheet · new',
+    ready: () => _groupSheet(),
+    states: {
+      for (final kind in requiredStates) kind: () => _groupOrder(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · inference · group sheet · matches',
+    ready: () => _groupSheet(matches: true),
+    states: {
+      for (final kind in requiredStates) kind: () => _groupOrder(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · inference · group sheet · loading',
+    ready: () => _groupSheet(loading: true),
+    states: {
+      for (final kind in requiredStates) kind: () => _groupOrder(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · inference · group sheet · failed',
+    ready: () => _groupSheet(failed: true),
+    states: {
+      for (final kind in requiredStates) kind: () => _groupOrder(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · inference · default sheet · builds',
+    ready: () => _defaultSheet(),
+    states: {
+      for (final kind in requiredStates) kind: () => _groupOrder(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · inference · default sheet · reviews',
+    ready: () => _defaultSheet(side: OrderSide.reviews),
+    states: {
+      for (final kind in requiredStates) kind: () => _groupOrder(state: kind),
+    },
+  ),
+  ScreenCase(
+    name: 'settings · inference · tier sheet',
+    ready: () => _tierSheet(),
+    states: {
+      for (final kind in requiredStates) kind: () => _groupOrder(state: kind),
     },
   ),
   ScreenCase(
@@ -12055,6 +12172,97 @@ Widget _shareWaitScreen({StateKind? state}) => _workItemScreen(
   ),
 );
 
+Widget _itemModelScreen({StateKind? state, String variant = 'default'}) {
+  final raw = factoryItem(state: 'implementing').toJson();
+  final config = (raw['draft'] as Map)['config'] as Map;
+  if (variant == 'chosen') {
+    config['implementerRouting'] = {
+      'model': 'opencode-go/deepseek-v4.1-flash',
+      'thinking': 'low',
+    };
+  } else if (variant == 'review') {
+    config['reviewerFollows'] = true;
+    config['reviewerPool'] = 'reviews';
+    final approval = factoryApproval().toJson();
+    final approvalConfig = approval['config'] as Map;
+    approvalConfig['reviewerFollows'] = true;
+    approvalConfig['reviewerPool'] = 'reviews';
+    raw['approvals'] = [
+      {
+        ...approval,
+        'reviewerPoolRoutes': [
+          {'model': 'opencode-go/deepseek-v4.1-flash'},
+        ],
+      },
+    ];
+  } else {
+    config['implementerFollows'] = true;
+    config['implementerPool'] = 'builds';
+    raw['effects'] = [
+      factoryEffect(
+        'implement',
+        poolModel: 'opencode-go/deepseek-v4.1-flash',
+        poolReason: 'normal priority',
+      ).toJson(),
+    ];
+  }
+  final item = contract.FactoryItem.fromJson(raw);
+  return WorkItemScreen(
+    item: wmodel.WorkItemView.of('local', item),
+    state: state,
+    now: shellNow,
+    onChangeModel: (_, _) {},
+    models: const [
+      ModelChoice(
+        ref: 'opencode-go/deepseek-v4.1-flash',
+        provider: 'opencode-go',
+        model: 'deepseek-v4.1-flash',
+        thinkingLevels: ['low', 'high'],
+      ),
+      ModelChoice(
+        ref: 'ollama-cloud/deepseek-v4.1-flash:1214',
+        provider: 'ollama-cloud',
+        model: 'deepseek-v4.1-flash:1214',
+      ),
+    ],
+  );
+}
+
+Widget _itemModelSheetScreen({
+  bool follows = true,
+  String currentThinking = '',
+}) => Opened(
+  open: (context) {
+    unawaited(
+      showItemModelSheet(
+        context,
+        role: RouteRole.implementer,
+        follows: follows,
+        defaultWords: 'DeepSeek V4.1 Flash, default effort',
+        current: 'opencode-go/deepseek-v4.1-flash',
+        currentThinking: currentThinking,
+        models: const [
+          ModelChoice(
+            ref: 'opencode-go/deepseek-v4.1-flash',
+            provider: 'opencode-go',
+            model: 'deepseek-v4.1-flash',
+            thinkingLevels: ['low', 'high'],
+          ),
+          ModelChoice(
+            ref: 'ollama-cloud/deepseek-v4.1-flash:1214',
+            provider: 'ollama-cloud',
+            model: 'deepseek-v4.1-flash:1214',
+          ),
+        ],
+        onDefault: () async {},
+        onModel: (_, _) async {},
+      ),
+    );
+    return true;
+  },
+  child: _itemModelScreen(),
+);
+
 Widget _workItemScreen({
   StateKind? state,
   String id = 'item-8',
@@ -14302,6 +14510,220 @@ Widget _inferenceOrder({
         : reviews
         ? inferenceRouting(settings: _reviewsSettings())
         : null,
+  );
+}
+
+const _groupOllama = 'ollama-cloud/deepseek-v4.1-flash:1214';
+const _groupOpencode = 'opencode-go/deepseek-v4.1-flash';
+const _groupOpenscale = 'openscale.so/deepseek/deepseek-v4.1-flash';
+
+InferenceRouting _groupRouting({bool moved = false, bool withGroup = true}) {
+  final base = inferenceRouting();
+  final baseState = base.settings!;
+  final models = base.models!;
+  final settings = contract.FactoryHostSettings.fromJson({
+    ...inferenceSettings.toJson(),
+    if (withGroup)
+      'modelGroups': [
+        {
+          'name': 'DeepSeek V4.1 Flash',
+          'models': [
+            {'model': _groupOllama, 'build': '1214'},
+            {'model': _groupOpencode, 'build': '1214'},
+            {'model': _groupOpenscale},
+          ],
+        },
+      ],
+    'providerPools': [
+      {
+        'name': 'factory',
+        'routes': [
+          {'model': _groupOllama},
+          {'model': _groupOpencode},
+          {'model': _groupOpenscale},
+        ],
+        if (withGroup)
+          'groups': [
+            {'name': 'DeepSeek V4.1 Flash'},
+          ],
+      },
+      {
+        'name': 'reviews',
+        'routes': [
+          {'model': _groupOllama},
+        ],
+      },
+    ],
+    'defaultImplementerPool': 'factory',
+    'defaultReviewerPool': 'reviews',
+  });
+  return InferenceRouting(
+    settings: contract.FactoryHostSettingsState(
+      settings: settings,
+      slotLimit: baseState.slotLimit,
+      effective: baseState.effective,
+      laneCeiling: baseState.laneCeiling,
+      effectiveReason: baseState.effectiveReason,
+      eTag: baseState.eTag,
+    ),
+    models: ModelsConfig(
+      budgets: models.budgets,
+      customAgents: models.customAgents,
+      providers: models.providers,
+      models: const ModelSlots(default_: _groupOllama),
+      overrides: models.overrides,
+      discovered: {
+        'ollama-cloud': const [
+          DiscoveredModel(
+            id: 'deepseek-v4.1-flash:1214',
+            build: '1214',
+            thinkingLevels: ['low', 'high'],
+          ),
+        ],
+        'opencode-go': [
+          DiscoveredModel(
+            id: 'deepseek-v4.1-flash',
+            build: moved ? '0105' : '1214',
+            thinkingLevels: ['low', 'high'],
+          ),
+        ],
+        'openscale.so': const [
+          DiscoveredModel(
+            id: 'deepseek/deepseek-v4.1-flash',
+            thinkingLevels: ['low', 'high', 'max'],
+          ),
+        ],
+      },
+    ),
+    defaults: base.defaults,
+    unread: base.unread,
+  );
+}
+
+final _groupChoices = [
+  contract.FactoryPoolChoice(
+    pool: 'factory',
+    tier: 'normal',
+    rows: const [
+      contract.FactoryPoolChoiceRow(
+        model: _groupOllama,
+        state: 'open',
+        left: .34,
+      ),
+      contract.FactoryPoolChoiceRow(
+        model: _groupOpencode,
+        state: 'open',
+        left: .92,
+        next: true,
+      ),
+      contract.FactoryPoolChoiceRow(model: _groupOpenscale, state: 'open'),
+    ],
+  ),
+];
+
+Widget _groupOrder({
+  StateKind? state,
+  bool moved = false,
+  bool withGroup = true,
+}) => _settings(
+  section: 4,
+  inferenceTab: 1,
+  state: state,
+  routing: _groupRouting(moved: moved, withGroup: withGroup),
+  choices: _groupChoices,
+);
+
+Widget _groupSheet({
+  StateKind? state,
+  bool matches = false,
+  bool loading = false,
+  bool failed = false,
+}) {
+  final routing = _groupRouting();
+  final order = orderFixture(routing: routing);
+  final page = _groupOrder(state: state);
+  if (state != null) return page;
+  final group = matches || loading || failed
+      ? contract.FactoryModelGroup(
+          name: 'DeepSeek V4.1 Flash',
+          models: const [contract.FactoryGroupModel(model: _groupOllama)],
+        )
+      : null;
+  return Opened(
+    open: (context) {
+      unawaited(
+        showModelGroupSheet(
+          context,
+          order: order,
+          group: group,
+          lookup: loading
+              ? (_) => Completer<contract.ModelMatches>().future
+              : failed
+              ? (_) => Future<contract.ModelMatches>.error(
+                  Exception('The bridge could not be reached'),
+                )
+              : matches
+              ? (_) async => const contract.ModelMatches(
+                  model: _groupOllama,
+                  matches: [
+                    contract.ModelMatch(
+                      model: _groupOpencode,
+                      name: 'DeepSeek V4.1 Flash',
+                      build: '1214',
+                      match: 'build',
+                    ),
+                    contract.ModelMatch(model: _groupOpenscale, match: 'name'),
+                  ],
+                )
+              : null,
+        ),
+      );
+      return true;
+    },
+    child: page,
+  );
+}
+
+Widget _defaultSheet({StateKind? state, OrderSide side = OrderSide.builds}) {
+  final order = orderFixture(routing: _groupRouting(), side: side);
+  final page = _groupOrder(state: state);
+  if (state != null) return page;
+  return Opened(
+    open: (context) {
+      unawaited(
+        showDefaultRoleSheet(
+          context,
+          order: order,
+          side: side,
+          reach: side == OrderSide.builds
+              ? (working: 3, waiting: 8, own: 2)
+              : null,
+        ),
+      );
+      return true;
+    },
+    child: page,
+  );
+}
+
+Widget _tierSheet({StateKind? state}) {
+  final order = orderFixture(routing: _groupRouting());
+  final inference = inferenceFixture(shellNow, choices: _groupChoices);
+  final page = _groupOrder(state: state);
+  if (state != null) return page;
+  return Opened(
+    open: (context) {
+      unawaited(
+        showOrderTierSheet(
+          context,
+          order: order,
+          model: inference,
+          tier: 'high',
+        ),
+      );
+      return true;
+    },
+    child: page,
   );
 }
 

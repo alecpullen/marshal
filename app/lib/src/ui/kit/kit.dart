@@ -61,6 +61,7 @@ export 'finding_row.dart';
 export 'fit_row.dart';
 export 'gate_list.dart';
 export 'gauge_button.dart';
+export 'group_card.dart';
 export 'inference_panel.dart';
 export 'hairline.dart';
 export 'hover_menu.dart';

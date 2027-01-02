@@ -82,10 +82,8 @@ void main() {
     expect(find.text('Keep some for high priority'), findsOneWidget);
     expect(find.text('80%'), findsOneWidget);
     expect(find.text('Never review on this machine'), findsNothing);
-    expect(
-      find.text('Work you approve from now on can use a provider you add.'),
-      findsOneWidget,
-    );
+    expect(find.text('Who does the work'), findsOneWidget);
+    expect(find.text('Order for each priority'), findsOneWidget);
   });
 
   testWidgets('the switch shows each side\'s own lists', (tester) async {
@@ -112,7 +110,10 @@ void main() {
       height: 1700,
     );
     expect(order.side, OrderSide.builds);
-    await tester.tap(find.text('Reviews'));
+    // Builds, Reviews, then High's Change opens the tier sheet.
+    await tester.tap(find.text('Change').at(2));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reviews').last);
     await tester.pumpAndSettle();
     expect(order.side, OrderSide.reviews);
     expect(find.text('Never review on this machine'), findsNothing);
@@ -143,11 +144,8 @@ void main() {
       width: 1100,
       height: 1700,
     );
-    expect(find.text('Builds'), findsNothing);
-    expect(
-      find.text('Builds and reviews both use this order.'),
-      findsOneWidget,
-    );
+    expect(order.hasSides, isFalse);
+    expect(order.poolWords, 'Builds and reviews both use this order.');
   });
 
   testWidgets('a full agent is not next', (tester) async {
@@ -212,26 +210,22 @@ void main() {
       width: 1100,
       height: 1700,
     );
-    // One open row is next in each of the three tiers; the full row in each is
-    // not, whichever tier it sits in.
-    expect(find.text('Next'), findsNWidgets(3));
+    // The open row is next; the full row is not.
+    await tester.tap(find.text('Change').at(2));
+    await tester.pumpAndSettle();
+    expect(find.text('Next'), findsOneWidget);
     final fullRows = find.byWidgetPredicate(
       (w) =>
           w is Semantics && (w.properties.label ?? '').contains('No lane free'),
     );
-    expect(fullRows, findsNWidgets(3));
-    for (final row in fullRows.evaluate()) {
-      expect(
-        find.descendant(
-          of: find.byWidget(row.widget),
-          matching: find.text('Next'),
-        ),
-        findsNothing,
-      );
-    }
+    expect(fullRows, findsOneWidget);
+    expect(
+      find.descendant(of: fullRows, matching: find.text('Next')),
+      findsNothing,
+    );
   });
 
-  testWidgets('a phone puts the switch under the line', (tester) async {
+  testWidgets('a phone puts the sections in their order', (tester) async {
     final model = inferenceFixture(now);
     final usage = usageFixture(now);
     final order = orderFixture();
@@ -254,11 +248,11 @@ void main() {
       width: 390,
       height: 1700,
     );
-    final line = tester.getTopLeft(
-      find.text('Work goes to the first in its list that has room.'),
-    );
-    final switcher = tester.getTopLeft(find.text('Reviews'));
-    expect(switcher.dy, greaterThan(line.dy + 10));
+    final who = tester.getTopLeft(find.text('Who does the work'));
+    final groups = tester.getTopLeft(find.text('Model groups'));
+    final priority = tester.getTopLeft(find.text('Order for each priority'));
+    expect(groups.dy, greaterThan(who.dy + 10));
+    expect(priority.dy, greaterThan(groups.dy + 10));
   });
 
   testWidgets(
@@ -291,6 +285,8 @@ void main() {
       final local = order
           .rows('high', model)
           .firstWhere((r) => r.model.startsWith('local/'));
+      await tester.tap(find.text('Change').at(2));
+      await tester.pumpAndSettle();
       await tester.tap(
         find.byTooltip('Change, move or remove ${local.provider} in High'),
       );
@@ -327,6 +323,8 @@ void main() {
         height: 1700,
       );
       final before = order.order('high');
+      await tester.tap(find.text('Change').at(2));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Add to this list').first);
       await tester.pumpAndSettle();
       expect(find.text('Add to High'), findsWidgets);
@@ -415,7 +413,7 @@ void main() {
     await pumpOrder(tester, order);
     expect(find.text('Quick decisions'), findsOneWidget);
 
-    await tester.tap(find.text('None').hitTestable());
+    await tester.tap(find.text('None').hitTestable().last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('ollama-cloud/clef-2:35b-a3b').hitTestable());
     await tester.pumpAndSettle();
@@ -424,7 +422,7 @@ void main() {
 
     await tester.tap(find.text('clef-2:35b-a3b').hitTestable());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('None').hitTestable());
+    await tester.tap(find.text('None').hitTestable().first);
     await tester.pumpAndSettle();
     expect(order.quickDecisions, isNull);
     expect(bridge.settings.containsKey('quickDecisions'), isFalse);
@@ -435,7 +433,7 @@ void main() {
     await pumpOrder(tester, order);
     expect(find.text('If it does not answer'), findsNothing);
 
-    await tester.tap(find.text('None').hitTestable());
+    await tester.tap(find.text('None').hitTestable().last);
     await tester.pumpAndSettle();
     await tester.tap(find.text('ollama-cloud/clef-2:35b-a3b').hitTestable());
     await tester.pumpAndSettle();

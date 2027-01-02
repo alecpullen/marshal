@@ -76,10 +76,11 @@ class NetworkModel extends SectionModel<NetworkRow> {
     List<String> environments = const [],
     List<String> agents = const [],
     NetworkScope scope = const NetworkScope(),
+    bool processMode = false,
     DateTime Function()? now,
   }) : _client = null,
        _now = now ?? DateTime.now {
-    _hosts = NetHosts(processMode: true, rows: hosts);
+    _hosts = NetHosts(processMode: processMode, rows: hosts);
     _environments = environments;
     _agents = agents;
     _scope = scope;
@@ -103,6 +104,9 @@ class NetworkModel extends SectionModel<NetworkRow> {
 
   /// What the egress proxy is doing, when the bridge says it is down.
   String? get egressError => _hosts?.egressError;
+
+  /// Whether this host records nothing because its network proxy is off.
+  bool get recordsNothing => _hosts?.processMode ?? false;
 
   @override
   Future<List<NetworkRow>> fetch() async {
@@ -146,13 +150,14 @@ class NetworkModel extends SectionModel<NetworkRow> {
   List<NetworkRow> _rows() {
     final hosts = _hosts?.rows ?? const <NetHostRow>[];
     return [
-      NetworkRow(
-        kind: NetworkRowKind.filter,
-        id: 'filter',
-        name: 'Filter',
-        description: 'Which environment and agent the hosts are for',
-        value: _scope.words,
-      ),
+      if (hosts.isNotEmpty || !_scope.isEvery)
+        NetworkRow(
+          kind: NetworkRowKind.filter,
+          id: 'filter',
+          name: 'Filter',
+          description: 'Which environment and agent the hosts are for',
+          value: _scope.words,
+        ),
       for (final row in hosts)
         NetworkRow(
           kind: NetworkRowKind.host,

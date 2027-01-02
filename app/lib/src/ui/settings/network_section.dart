@@ -15,22 +15,29 @@ class NetworkSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SectionPage<NetworkRow>(
-      title: 'Network',
-      subtitle: 'What the agents reached, and what the proxy let through',
-      model: model,
-      state: state,
-      readOnly: true,
-      emptyMessage: 'Nothing has reached the network yet.',
-      row: (row, onTap) => RowItem(
-        name: row.name,
-        description: row.description,
-        value: row.value,
-        onTap: onTap,
+    // Listening here, not only in the page, so the empty message follows the
+    // model: the reason nothing is recorded is the model's to say.
+    return AnimatedBuilder(
+      animation: model,
+      builder: (context, _) => SectionPage<NetworkRow>(
+        title: 'Network',
+        subtitle: 'What the agents reached, and what the proxy let through',
+        model: model,
+        state: state,
+        readOnly: true,
+        emptyMessage: model.recordsNothing
+            ? "Nothing is recorded, because this host's network proxy is off."
+            : 'No agent has reached the network yet.',
+        row: (row, onTap) => RowItem(
+          name: row.name,
+          description: row.description,
+          value: row.value,
+          onTap: onTap,
+        ),
+        detail: (context, row) => row.kind == NetworkRowKind.filter
+            ? _FilterDetail(model: model)
+            : _HostDetail(row: row),
       ),
-      detail: (context, row) => row.kind == NetworkRowKind.filter
-          ? _FilterDetail(model: model)
-          : _HostDetail(row: row),
     );
   }
 }

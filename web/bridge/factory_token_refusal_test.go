@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"marshal/web/bridge/contract"
 )
 
 // These tests pin what happens when the forge refuses the saved token with a
@@ -32,6 +34,39 @@ func TestARefusedTokenLeavesAReadyItemReady(t *testing.T) {
 	got = x.item(t, i.ID)
 	if got.State != "ready" || got.Decision != nil || got.Version != i.Version || itemHasEffectKind(got, "set_draft") {
 		t.Fatalf("the ready monitor moved a ready item on a 401: state=%s decision=%+v version %d -> %d effects=%+v", got.State, got.Decision, i.Version, got.Version, got.Effects)
+	}
+}
+
+func TestARefusedTokenReachesTheItemsStatus(t *testing.T) {
+	x := newResilienceFixture(t, failFor(unauthorizedError()))
+	i := resilienceItem(t, x.s, "plan-status", nil)
+	x.tick(t)
+	api := &factoryAPI{store: x.s, controller: x.c}
+	st, err := api.Status(context.Background(), i.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.WaitingOn != contract.FactoryWaitingForge {
+		t.Fatalf("waitingOn = %q, want forge for an item held by a refused token", st.WaitingOn)
+	}
+	want := tokenRefusedReason("The forge")
+	if st.WaitingReason != want {
+		t.Fatalf("waitingReason = %q, want %q", st.WaitingReason, want)
+	}
+	if st.WaitingSince.IsZero() {
+		t.Fatal("waitingSince is zero for a refused token")
+	}
+	// The refusal is remembered against the repository: once the token is
+	// accepted again the item no longer waits on the forge for it.
+	x.f.setScript(func(_ int, it FactoryItem) (FactoryObservation, error) { return resilienceGoodObservation(it), nil })
+	x.clock.advance(factoryTokenRecheckEvery)
+	x.tick(t)
+	st, err = api.Status(context.Background(), i.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.WaitingOn == contract.FactoryWaitingForge && st.WaitingReason == want {
+		t.Fatalf("the status still names the refused token after it was accepted: %+v", st)
 	}
 }
 

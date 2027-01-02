@@ -774,6 +774,13 @@ func (a *factoryAPI) factoryItemStatus(ctx context.Context, item FactoryItem, qu
 				if !rec.since.IsZero() {
 					st.WaitingSince = rec.since
 				}
+			} else if factoryUsesForge(item) {
+				if ref, ok := a.controller.tokenRefusal(item.RepoID); ok {
+					st.WaitingReason = tokenRefusedReason(ref.forge)
+					if !ref.since.IsZero() {
+						st.WaitingSince = ref.since
+					}
+				}
 			}
 		}
 		if next == "" && st.WaitingOn == contract.FactoryWaitingNeed {

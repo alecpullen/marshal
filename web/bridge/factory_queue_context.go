@@ -1107,6 +1107,14 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 		if rec, ok := c.forgeWaitRecord(i.ID); ok {
 			return contract.FactoryWaitingForge, rec.since
 		}
+		// The repository's saved token was refused: the item waits on the
+		// forge whatever step it was about to take, so its status names the
+		// token rather than a check it is no longer reading.
+		if factoryUsesForge(i) {
+			if ref, ok := c.tokenRefusal(i.RepoID); ok {
+				return contract.FactoryWaitingForge, ref.since
+			}
+		}
 	}
 	// A plan change waiting for its authorization is the person's move
 	// whatever the item's work is doing: the workers keep the revision they

@@ -439,6 +439,7 @@ class _SidebarState extends State<Sidebar> {
     final earlierOpen =
         _openEarlier.contains(project.id) ||
         project.earlierThreads.any(_isOpen);
+    final openPage = widget.onOpenProjectPage;
     MotionRow thread(model.ThreadRef thread, double indent) => MotionRow(
       (thread.host, thread.id),
       Padding(
@@ -456,7 +457,9 @@ class _SidebarState extends State<Sidebar> {
         onToggle: () => setState(() {
           open ? _closed.add(project.id) : _closed.remove(project.id);
         }),
-        onTap: () => _open(Place(PlaceKind.project, id: project.id)),
+        onTap: widget.projectsOnly && openPage != null
+            ? () => openPage(project.board)
+            : () => _open(Place(PlaceKind.project, id: project.id)),
       ),
       items: [
         if (widget.column &&

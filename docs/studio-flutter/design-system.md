@@ -449,7 +449,8 @@ Below `Layout.narrow` there is no panel: the Studio is a phone app (D15–D18).
   **Marshal**, **Agents** and **More**. Each tab keeps its own stack of pages and their
   scroll positions; tapping the current tab returns to its root. **More** holds
   search, Pull requests, Library, Automations, Settings, the hosts and *Open
-  Fleet in TUI*; **Agents** holds the projects and their agents.
+  Fleet in TUI*; **Agents** holds the projects and their agents — a project's
+  name opens its page, and its chevron folds it.
 - A tab's own page has a large title (`LargeTitleScaffold`). Filters sit in a
   sheet behind one button. Work on a phone is the title **Work**, "5 open · 1
   needs you" with today's spend at its right, the filter line when one is on,

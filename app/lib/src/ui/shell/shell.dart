@@ -1520,6 +1520,7 @@ class _ShellState extends State<Shell> {
       onWarm: widget.onWarm,
       stateMessage: _tabState(),
       onSelect: (place) => _leave(() => _select(place)),
+      onOpenProjectPage: (place) => _leave(() => widget.onSelect(place)),
     ),
     _ => null,
   };

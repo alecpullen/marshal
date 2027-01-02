@@ -190,6 +190,67 @@ void main() {
     expect(agents, isEmpty);
   });
 
+  testWidgets('on a phone, a project’s name opens its page', (tester) async {
+    final opened = <Place>[];
+    final selected = <Place>[];
+    await tester.pumpWidget(
+      sidebarAt(
+        const Place(PlaceKind.chats),
+        onSelect: selected.add,
+        onOpenProjectPage: opened.add,
+        projectsOnly: true,
+      ),
+    );
+
+    await tester.tap(find.widgetWithText(NavRow, 'marshal'));
+    await tester.pump();
+
+    expect(opened, [const Place.project(id: '/home/u/marshal')]);
+    expect(selected, isEmpty);
+  });
+
+  testWidgets('on a phone, a project’s chevron folds it and opens nothing', (
+    tester,
+  ) async {
+    final opened = <Place>[];
+    final selected = <Place>[];
+    await tester.pumpWidget(
+      sidebarAt(
+        const Place(PlaceKind.chats),
+        onSelect: selected.add,
+        onOpenProjectPage: opened.add,
+        projectsOnly: true,
+      ),
+    );
+
+    await tester.tap(find.byTooltip('Hide its agents').first);
+    await tester.pump();
+
+    expect(opened, isEmpty);
+    expect(selected, isEmpty);
+    expect(find.byTooltip('Show its agents'), findsWidgets);
+  });
+
+  testWidgets('in the wide Agents column, a project’s name still opens its '
+      'agent', (tester) async {
+    final opened = <Place>[];
+    final selected = <Place>[];
+    await tester.pumpWidget(
+      sidebarAt(
+        const Place(PlaceKind.chats),
+        onSelect: selected.add,
+        onOpenProjectPage: opened.add,
+        column: true,
+      ),
+    );
+
+    await tester.tap(find.widgetWithText(NavRow, 'marshal'));
+    await tester.pump();
+
+    expect(opened, isEmpty);
+    expect(selected, [const Place(PlaceKind.project, id: '/home/u/marshal')]);
+  });
+
   testWidgets('below medium it is the rail', (tester) async {
     tester.view.physicalSize = const Size(900, 900);
     tester.view.devicePixelRatio = 1;

@@ -35,6 +35,9 @@ type toolCall struct {
 	Name  string
 	Paths []string
 	Diff  string
+	// Server is the MCP server an Antigravity call names in its rawInput, ""
+	// when it names none.
+	Server string
 }
 
 // transcript writes one turn's updates into the session. Its methods run on
@@ -468,6 +471,9 @@ func (t *transcript) toolUpdate(u toolCallUpdate) {
 	// Antigravity names its MCP calls itself: read the tool's name from the
 	// update, and title a foreign server's call with its server and tool.
 	if t.kind == "antigravity" {
+		if server := antigravityServer(cs.rawInput); server != "" {
+			cs.call.Server = server
+		}
 		if named, title := antigravityCallName(u, t.serverName, cs.call.Name); named != "" || title != "" {
 			if named != "" {
 				cs.call.Name = named
@@ -479,7 +485,7 @@ func (t *transcript) toolUpdate(u toolCallUpdate) {
 	}
 
 	if newCall {
-		if t.limited && t.onViolation != nil && !marshalTool(cs.call.Name) {
+		if t.limited && t.onViolation != nil && !marshalTool(cs.call.Name) && !harmlessOwnTool(t.kind, cs.call.Name) {
 			t.onViolation(cs.call.Name)
 		}
 		cs.step = t.ensureToolStep()

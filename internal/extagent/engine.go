@@ -157,9 +157,9 @@ type Engine struct {
 	kind string
 
 	// serverName is what this engine calls Marshal's MCP server for an agent
-	// that renames a client's server: "marshal-" and eight random hexadecimal
-	// digits, made once and used for the engine's whole life. Other agents are
-	// given ThreadServer.
+	// that renames a client's server: "marshal-" and eight hexadecimal digits
+	// derived from the session id, so a process that loads the same session
+	// names it the same. Other agents are given ThreadServer.
 	serverName string
 
 	// stopCh carries the name of a tool a limited turn tried to use that is not
@@ -204,12 +204,16 @@ func New(d Deps, opts ...Option) *Engine {
 		// beside it is ignored so the two cannot disagree.
 		d.Server = nil
 	}
+	sessionID := ""
+	if d.State != nil {
+		sessionID = d.State.SessionID()
+	}
 	e := &Engine{
 		deps:        d,
 		now:         now,
 		log:         logger,
 		cancelBound: defaultCancelBound,
-		serverName:  newServerName(),
+		serverName:  serverNameOf(sessionID),
 	}
 	e.closedCtx, e.closedCancel = context.WithCancel(context.Background())
 	for _, opt := range opts {
@@ -478,6 +482,29 @@ func (e *Engine) ensure(ctx context.Context) error {
 		root = e.deps.State.WorkingDir
 	}
 
+	// A limited process takes its own arguments, so it never shares a process
+	// with an ordinary session of the same agent.
+	if limited {
+		key.limited = limitedArgs(kind)
+	}
+	// Antigravity starts the servers in a project's own .agents folder with
+	// the session, whatever its settings say: a thread refuses a folder that
+	// has one.
+	if limited && kind == "antigravity" {
+		agentsDir := filepath.Join(root, ".agents")
+		if _, err := os.Lstat(agentsDir); err == nil {
+			return &refusal{
+				message: fmt.Sprintf("Marshal will not run this thread in %s: the folder has a .agents folder, and Antigravity would start the servers in it.", root),
+				cause:   ErrNotAllowed,
+			}
+		} else if !os.IsNotExist(err) {
+			return &refusal{
+				message: fmt.Sprintf("Marshal will not run this thread in %s: its .agents folder could not be checked: %v", root, err),
+				cause:   ErrNotAllowed,
+			}
+		}
+	}
+
 	e.mu.Lock()
 	// A factory worker's session and a person's are opened with different setup
 	// (workerParams), so a turn whose driver differs from the live connection's
@@ -503,6 +530,18 @@ func (e *Engine) ensure(ctx context.Context) error {
 	// or left a worktree), the rewind rule applied, or Resolve answered a
 	// different command, arguments or environment.
 	e.closeConn()
+
+	// A limited Antigravity process is started as Marshal's own agent: its
+	// agent file is written before the process starts, and a failure refuses
+	// the turn.
+	if limited && kind == "antigravity" {
+		if err := prepareThreadAgent(cfg); err != nil {
+			return &refusal{
+				message: fmt.Sprintf("%s could not start: %v", title, err),
+				cause:   ErrFolder,
+			}
+		}
+	}
 
 	// The program's own path is resolved before the process that needs it is
 	// started, and its absence is returned before Dial.
@@ -687,6 +726,9 @@ type processKey struct {
 	program    string
 	programEnv string
 	dir        string
+	// limited are the arguments that make the process a limited one, so a
+	// limited session and an ordinary one never share a process.
+	limited []string
 }
 
 // keyOf is the key of the process cfg would start. The program's own path is
@@ -710,7 +752,8 @@ func keyOf(name string, cfg config.ExternalAgentConfig) processKey {
 func (k processKey) same(other processKey) bool {
 	return k.name == other.name && k.command == other.command &&
 		k.program == other.program && k.programEnv == other.programEnv && k.dir == other.dir &&
-		slices.Equal(k.args, other.args) && slices.Equal(k.env, other.env)
+		slices.Equal(k.args, other.args) && slices.Equal(k.env, other.env) &&
+		slices.Equal(k.limited, other.limited)
 }
 
 // spec is the Spec to dial: the key's command and environment, the values of
@@ -759,6 +802,7 @@ func (k processKey) spec(title string, cfg config.ExternalAgentConfig, secrets f
 	}
 	args := slices.Clone(k.args)
 	args = append(args, folderArgs(cfg)...)
+	args = append(args, k.limited...)
 	return Spec{Name: k.name, Title: title, Command: k.command, Args: args, Env: env}, nil
 }
 
@@ -1715,7 +1759,7 @@ func (e *Engine) limitedPermission(raw json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("session/request_permission: %v", err)
 	}
 	e.mu.Lock()
-	kind := e.kind
+	kind, serverName := e.kind, e.serverName
 	e.mu.Unlock()
 	name := e.permissionToolName(kind, req.ToolCall)
 	if marshalTool(name) {
@@ -1724,8 +1768,35 @@ func (e *Engine) limitedPermission(raw json.RawMessage) (any, error) {
 		}
 		return cancelledPermission(), nil
 	}
+	if harmlessOwnTool(kind, name) {
+		// The agent's own tools that touch nothing neither stop the turn nor
+		// ask a person. Reading resources of Marshal's own server is allowed;
+		// any other server's is refused.
+		if (name == "list_resources" || name == "read_resource") &&
+			e.permissionCallServer(req.ToolCall) == serverName {
+			if option, ok := optionOfKind(req.Options, "allow_once"); ok {
+				return selectPermission(option), nil
+			}
+			return cancelledPermission(), nil
+		}
+		return refusePermission(req.Options), nil
+	}
 	e.stopForTool(name)
 	return refusePermission(req.Options), nil
+}
+
+// permissionCallServer is the server an Antigravity request's call names,
+// from the request itself or from what the transcript knows of the call.
+func (e *Engine) permissionCallServer(tc toolCallUpdate) string {
+	if server := antigravityServer(tc.RawInput); server != "" {
+		return server
+	}
+	if tr := e.transcript(); tr != nil {
+		if call, ok := tr.known(tc.ToolCallID); ok {
+			return call.Server
+		}
+	}
+	return ""
 }
 
 // permissionToolName is the name the permission request's tool call carries

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/attention.dart' show AskScope, AskSource;
@@ -181,7 +182,12 @@ void main() {
         height: 2400,
       );
 
-      expect(find.byType(Menu), findsNothing, reason: state);
+      expect(find.byType(Menu), findsOneWidget, reason: state);
+      expect(
+        find.widgetWithText(Btn, 'Urgent'),
+        findsNothing,
+        reason: 'the priority is a read-only fact in state $state',
+      );
       expect(
         find.text('Urgent'),
         findsOneWidget,
@@ -784,5 +790,92 @@ void main() {
     rebuild(() => review = overviewReviewFixture(skipIfClean: true));
     await tester.pump();
     expect(tester.widget<Toggle>(find.byType(Toggle)).value, isTrue);
+  });
+
+  Future<void> openMenu(WidgetTester tester) async {
+    await tester.tap(find.byTooltip('More actions'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('the page does not show the item\u2019s ID or branch', (
+    tester,
+  ) async {
+    for (final width in [1440.0, 390.0]) {
+      await pumpKit(tester, screen(item()), width: width, height: 2400);
+      expect(find.text('wo-item'), findsNothing, reason: '$width');
+      expect(find.text('factory/wo-item'), findsNothing, reason: '$width');
+      expect(find.text('Branch'), findsNothing, reason: '$width');
+    }
+  });
+
+  testWidgets('the menu copies the ID', (tester) async {
+    await pumpKit(tester, screen(item()), width: 1440, height: 2400);
+    String? captured;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        captured = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await openMenu(tester);
+    expect(find.text("The item's full ID"), findsOneWidget);
+    await tester.tap(find.text('Copy ID'));
+    await tester.pumpAndSettle();
+    expect(captured, 'wo-item');
+  });
+
+  testWidgets('the menu copies the branch name', (tester) async {
+    await pumpKit(tester, screen(item()), width: 1440, height: 2400);
+    String? captured;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        captured = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await openMenu(tester);
+    expect(find.text('factory/wo-item'), findsOneWidget);
+    await tester.tap(find.text('Copy branch name'));
+    await tester.pumpAndSettle();
+    expect(captured, 'factory/wo-item');
+  });
+
+  testWidgets('a discarded item still offers Copy ID', (tester) async {
+    await pumpKit(
+      tester,
+      screen(item(state: 'discarded')),
+      width: 1440,
+      height: 2400,
+    );
+    String? captured;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        captured = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await openMenu(tester);
+    expect(find.text('Copy ID'), findsOneWidget);
+    expect(find.text('Copy branch name'), findsOneWidget);
+    expect(find.text('Activity'), findsNothing);
+    expect(find.text('Stop the work'), findsNothing);
+    await tester.tap(find.text('Copy ID'));
+    await tester.pumpAndSettle();
+    expect(captured, 'wo-item');
   });
 }

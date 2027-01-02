@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter/widgets.dart';
 
 import '../kit/kit.dart';
@@ -38,11 +37,13 @@ class WorkItemMeta {
 
 /// The work-item page's header (D11): a breadcrumb, a title row with at most
 /// two buttons and `⋯`, and one meta line.
+///
+/// The item's ID and branch are not shown here: both are copied from the `⋯`
+/// menu in [WorkItemScreen].
 class WorkItemHeader extends StatelessWidget {
   const WorkItemHeader({
     super.key,
     required this.project,
-    required this.id,
     required this.title,
     required this.status,
     required this.chip,
@@ -58,8 +59,6 @@ class WorkItemHeader extends StatelessWidget {
 
   final String project;
 
-  /// Mono; copies on tap.
-  final String id;
   final String title;
   final Status status;
 
@@ -95,8 +94,8 @@ class WorkItemHeader extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Under the shell's bar the path is the bar's; the project and the
-        // id the breadcrumb held join the facts below the title.
+        // Under the shell's bar the path is the bar's; the project the
+        // breadcrumb held joins the facts below the title.
         if (!_underBar(context)) ...[
           _breadcrumb(context),
           const SizedBox(height: Space.s8),
@@ -143,18 +142,6 @@ class WorkItemHeader extends StatelessWidget {
       TopBarScope.maybeOf(context) != null &&
       MediaQuery.sizeOf(context).width >= Layout.narrow;
 
-  Widget _id(BuildContext context) {
-    final e = Ember.of(context);
-    return Tip(
-      message: 'Copy id',
-      child: Press(
-        onTap: () => Clipboard.setData(ClipboardData(text: id)),
-        builder: (context, state) =>
-            Text(id, style: e.mono.tint(state.hovered ? e.fg : e.muted)),
-      ),
-    );
-  }
-
   Widget _breadcrumb(BuildContext context) {
     final e = Ember.of(context);
     final small = e.small.tint(e.muted);
@@ -176,8 +163,6 @@ class WorkItemHeader extends StatelessWidget {
           )
         else
           Text('Work', style: small),
-        slash(),
-        _id(context),
       ],
     );
   }
@@ -222,7 +207,7 @@ class WorkItemHeader extends StatelessWidget {
   }
 
   /// The facts under the shell's bar. They wrap rather than cut, the project
-  /// and the id the breadcrumb held last, so the stage is always read whole.
+  /// the breadcrumb held last, so the stage is always read whole.
   Widget _barMeta(BuildContext context) {
     final e = Ember.of(context);
     final muted = e.small.tint(e.muted);
@@ -255,7 +240,6 @@ class WorkItemHeader extends StatelessWidget {
         if (meta.spend case final spend? when spend.isNotEmpty)
           fact(Text(spend, style: e.mono.tint(e.muted))),
         fact(Text(project, style: muted)),
-        fact(_id(context)),
       ],
     );
   }

@@ -90,7 +90,7 @@ void main() {
     }
   });
 
-  testWidgets('properties list priority, rounds, branch, checks and started', (
+  testWidgets('properties list priority, rounds, checks and started', (
     tester,
   ) async {
     await pumpKit(
@@ -100,14 +100,15 @@ void main() {
       height: 2400,
     );
 
-    for (final label in ['Priority', 'Rounds', 'Branch', 'Checks', 'Started']) {
+    for (final label in ['Priority', 'Rounds', 'Checks', 'Started']) {
       expect(
         inProperties(label),
         findsOneWidget,
         reason: '$label in the property column',
       );
     }
-    expect(inProperties('factory/wo-item'), findsOneWidget);
+    expect(inProperties('Branch'), findsNothing);
+    expect(inProperties('factory/wo-item'), findsNothing);
     expect(inProperties('1 of 3 used'), findsOneWidget);
     expect(inProperties('1 of 1 passed'), findsOneWidget);
   });

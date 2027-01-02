@@ -33,6 +33,7 @@ until the work it names lands.
 | GET | `/api/agents/X/gate` | gate |  |
 | POST | `/api/agents/X/hold` | hold | agent control, decision 6: the person’s hold beside each terminal’s |
 | POST | `/api/agents/X/merge` | mergeAgent |  |
+| POST | `/api/agents/X/hooks` | hooks | hook management for the agent's session (§8) |
 | GET | `/api/agents/X/patch` | patch |  |
 | POST | `/api/agents/X/pause` | pauseAgent |  |
 | POST | `/api/agents/X/plan/snapshots` | freezePlan |  |
@@ -257,6 +258,8 @@ until the work it names lands.
 | POST | `/api/projects/friction` | projectFriction | ML-09: the selected project’s recent saved postmortems reviewed for two fixed tool-call friction signals without opening a session |
 | POST | `/api/projects/friction/example` | projectFrictionExample | ML-09: one exact saved friction example reopened and verified without returning report text |
 | GET | `/api/projects/health` | projectHealth |  |
+| GET | `/api/projects/trust` | projectTrust | owner review of folder trust and executable hooks |
+| POST | `/api/projects/trust` | decideProjectTrust | settles folder trust and hook selections |
 | GET | `/api/projects/new` | newProjectOptions |  |
 | POST | `/api/projects/new` | createProject |  |
 | GET | `/api/projects/new/X` | projectCreation |  |

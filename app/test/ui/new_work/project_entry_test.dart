@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:marshal_app/src/client/bridge_client.dart'
     show ProjectSettingsVersion;
@@ -22,10 +23,10 @@ import '../../support/fake_bridge.dart';
 import '../../support/fake_services.dart';
 import '../../support/studio_app.dart';
 
-/// The project entry (agent-first Studio, task 2): a sidebar project selection
-/// opens that project's *conversation* — the thread read there last when the
-/// fleet still lists it, and a focused draft otherwise — while an explicit
-/// board link keeps opening the board.
+/// The project entry (studio-sidebar-project SP3): a sidebar project's *Agent*
+/// menu choice opens that project's *conversation* — the thread read there last
+/// when the fleet still lists it, and a focused draft otherwise — while a press
+/// on the row opens its page and an explicit board link keeps opening the board.
 ///
 /// Each transcript carries a step named for its session, so a test can say
 /// which thread the screen is showing from what is on it.
@@ -133,7 +134,7 @@ void main() {
     StartPlace? startPage,
     Place? initialPlace,
   }) async {
-    tester.view.physicalSize = const Size(600, 900);
+    tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
@@ -180,15 +181,32 @@ void main() {
   Finder sidebarRow(String name) =>
       find.descendant(of: find.byType(Sidebar), matching: find.text(name));
 
-  Future<void> openDrawer(WidgetTester tester) async {
-    // A phone keeps the projects under its Chats tab.
-    await tester.tap(
-      find.descendant(
-        of: find.byType(TabBarBottom),
-        matching: find.text('Agents'),
-      ),
-    );
+  /// Opens a project's conversation from its row's *Agent* menu choice: a
+  /// press on the row itself opens the project's page (SP1).
+  Future<void> openProjectAgent(
+    WidgetTester tester,
+    String name, {
+    int at = 0,
+  }) async {
+    final row = find
+        .byWidgetPredicate(
+          (widget) =>
+              widget is NavRow && widget.label == name && widget.menu != null,
+        )
+        .at(at);
+    await tester.tap(row, buttons: kSecondaryButton);
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Agent'));
+    await settleIo(tester);
+  }
+
+  /// Returns to Now so the labelled sidebar, and its project rows, stand
+  /// beside the page again.
+  Future<void> returnToNow(WidgetTester tester) async {
+    await tester.binding.handlePushRoute('/now');
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
   }
 
   testWidgets('two same-named projects on different hosts open their own', (
@@ -235,14 +253,12 @@ void main() {
       ..rememberThread('local', localRoot, 'a-local');
 
     await pumpStudio(tester, fixture!, memory: store.memory);
-    await openDrawer(tester);
 
     // Both sidebar rows say "marshal"; the local one is first (rows sort by
     // name, then by id).
     expect(sidebarRow('marshal'), findsNWidgets(2));
 
-    await tester.tap(sidebarRow('marshal').at(1));
-    await settleIo(tester);
+    await openProjectAgent(tester, 'marshal', at: 1);
 
     expect(
       find.byType(ProjectComposer),
@@ -257,9 +273,8 @@ void main() {
       project: studioRoot,
     ), reason: 'the project selected last is remembered with its host');
 
-    await openDrawer(tester);
-    await tester.tap(sidebarRow('marshal').at(0));
-    await settleIo(tester);
+    await returnToNow(tester);
+    await openProjectAgent(tester, 'marshal');
 
     expect(
       find.text('Step in the local project'),
@@ -312,9 +327,7 @@ void main() {
       ..rememberThread('local', root, 'sess_1');
 
     await pumpStudio(tester, fixture, memory: store.memory);
-    await openDrawer(tester);
-    await tester.tap(sidebarRow('marshal'));
-    await settleIo(tester);
+    await openProjectAgent(tester, 'marshal');
 
     expect(find.byType(ProjectComposer), findsOneWidget);
     expect(find.byTooltip(root), findsOneWidget);
@@ -347,9 +360,7 @@ void main() {
 
     final store = memoryStore();
     await pumpStudio(tester, fixture!, memory: store.memory);
-    await openDrawer(tester);
-    await tester.tap(sidebarRow('marshal'));
-    await settleIo(tester);
+    await openProjectAgent(tester, 'marshal');
 
     expect(find.byType(ProjectComposer), findsOneWidget);
     expect(
@@ -389,9 +400,7 @@ void main() {
     );
     expect(find.byType(NowPlace), findsOneWidget);
 
-    await openDrawer(tester);
-    await tester.tap(sidebarRow('marshal'));
-    await settleIo(tester);
+    await openProjectAgent(tester, 'marshal');
     expect(find.byType(ProjectComposer), findsOneWidget);
     expect(find.byType(NowPlace), findsNothing);
 
@@ -475,9 +484,7 @@ void main() {
     final store = memoryStore();
     await pumpStudio(tester, fixture, memory: store.memory);
 
-    await openDrawer(tester);
-    await tester.tap(sidebarRow('marshal'));
-    await settleIo(tester);
+    await openProjectAgent(tester, 'marshal');
 
     await tester.enterText(
       // The last field is the composer's: the bar's search comes first.

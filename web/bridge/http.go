@@ -782,6 +782,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST "+projectFrictionPath, s.projectFriction)
 	s.mux.HandleFunc("POST "+projectFrictionExamplePath, s.projectFrictionExample)
 	s.mux.HandleFunc("POST /api/projects", s.addProject)
+	s.mux.HandleFunc("GET /api/projects/removal", s.projectRemoval)
 	s.mux.HandleFunc("DELETE /api/projects", s.removeProject)
 	// Making a project from the Studio: blank, cloned or a folder already on
 	// the host (docs/studio-flutter/new-project.md).
@@ -1253,6 +1254,8 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.projectListsChanged()
+	s.fleet.emit(contract.ProjectAddedDelta{Kind: contract.DeltaProjectAdded, Project: body.Root})
 	writeJSON(w, http.StatusOK, s.fleet.ProjectStatus())
 }
 
@@ -1269,9 +1272,7 @@ func projectAddRefusal(root string) error {
 }
 
 func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Root string `json:"root"`
-	}
+	var body contract.RemoveProjectRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}
@@ -1279,23 +1280,46 @@ func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "root is required"})
 		return
 	}
-	if err := s.fleet.StopProject(body.Root); err != nil {
+	// The removal runs on the spelling the project was registered with, so
+	// the analysis, the stop and the removal itself all match the same root.
+	root := s.listedProjectRoot(body.Root)
+	// The removal is worked out before anything is stopped: unfinished work
+	// blocks it and changes nothing (remove-project R3), and the offered
+	// repositories are the ones this removal may disconnect (R9).
+	removal, err := s.projectRemovalFor(root)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if len(removal.OpenItems) > 0 {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":   fmt.Sprintf("%d unfinished work item(s) block removing the project", len(removal.OpenItems)),
+			"code":    "open_work",
+			"removal": removal,
+		})
+		return
+	}
+	if err := s.fleet.StopProject(root); err != nil {
 		writeErr(w, err)
 		return
 	}
 	for _, a := range s.fleet.ws.Agents() {
-		if a.Project == body.Root {
+		if a.Project == root {
 			s.fleet.dropGate(a.ID)
 		}
 	}
 	// Removal drops the project's identity and every grant naming it in one
 	// save, so it takes the policy lock: an authorization either sees the
 	// project or does not, and never sees it after its grants are gone.
-	if err := s.factoryAuth.withPolicy(func() error { return s.fleet.ws.RemoveProject(body.Root) }); err != nil {
+	if err := s.factoryAuth.withPolicy(func() error { return s.fleet.ws.RemoveProject(root) }); err != nil {
 		writeErr(w, err)
 		return
 	}
-	s.fleet.emit(contract.ProjectRemovedDelta{Kind: contract.DeltaProjectRemoved, Project: body.Root})
+	if body.Disconnect {
+		s.projectDisconnectAfterRemoval(removal)
+	}
+	s.projectListsChanged()
+	s.fleet.emit(contract.ProjectRemovedDelta{Kind: contract.DeltaProjectRemoved, Project: root})
 	writeJSON(w, http.StatusOK, s.fleet.ProjectStatus())
 }
 

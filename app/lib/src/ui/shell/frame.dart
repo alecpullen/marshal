@@ -74,8 +74,6 @@ class ShellSidebar extends StatelessWidget {
     this.onAddProject,
     this.onLeaveSettings,
     this.now,
-    this.projectFilter,
-    this.onProjectFilter,
     this.onOpenProjectPage,
     this.lanes = const {},
     this.onWarm,
@@ -85,8 +83,6 @@ class ShellSidebar extends StatelessWidget {
   /// none.
   final Future<void> Function(String host, String sessionId)? onWarm;
 
-  final String? projectFilter;
-  final void Function(String project)? onProjectFilter;
   final void Function(Place place)? onOpenProjectPage;
   final Map<String, String> lanes;
 
@@ -117,8 +113,6 @@ class ShellSidebar extends StatelessWidget {
     onLeaveSettings: onLeaveSettings,
     now: now,
     expanded: expanded,
-    projectFilter: projectFilter,
-    onProjectFilter: onProjectFilter,
     onOpenProjectPage: onOpenProjectPage,
     lanes: lanes,
     onWarm: onWarm,

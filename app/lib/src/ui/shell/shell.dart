@@ -261,8 +261,6 @@ class Shell extends StatefulWidget {
     this.needsYou,
     this.missingItem = false,
     this.paletteDesk,
-    this.projectFilter,
-    this.onProjectFilter,
     this.hostLanes = const {},
     this.onWarm,
   });
@@ -387,10 +385,6 @@ class Shell extends StatefulWidget {
   /// put the keyboard there from anywhere on a wide window. Null leaves the
   /// field its own node.
   final FocusNode? searchFocus;
-
-  /// The project Now and Work show alone, and what a project's row does.
-  final String? projectFilter;
-  final void Function(String project)? onProjectFilter;
 
   /// Each host's lanes in use, "3/4" (studio-work-layout S4).
   final Map<String, String> hostLanes;
@@ -892,10 +886,6 @@ class _ShellState extends State<Shell> {
         : () => _leave(widget.onLeaveSettings!),
     now: widget.now,
     expanded: expanded,
-    projectFilter: widget.projectFilter,
-    onProjectFilter: widget.onProjectFilter == null
-        ? null
-        : (project) => _leave(() => widget.onProjectFilter!(project)),
     onOpenProjectPage: (place) => _leave(() => widget.onSelect(place)),
     lanes: widget.hostLanes,
     onWarm: widget.onWarm,
@@ -2798,8 +2788,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             });
             final shell = Shell(
               onWarm: widget.services.fleet.warm,
-              projectFilter: _floorProjectFilter,
-              onProjectFilter: _filterProject,
               hostLanes: _phone ? const {} : _hostLanes(store.hosts),
               tabs: _phoneTabs,
               itemPage: itemPage,
@@ -4263,18 +4251,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       host: entry.host,
       id: entry.ask?.thread?.id ?? entry.id,
     );
-  }
-
-  /// A project's row was pressed (S3): Now and Work show it alone, and a
-  /// second press shows every project again.
-  void _filterProject(String project) {
-    setState(
-      () =>
-          _floorProjectFilter = _floorProjectFilter == project ? null : project,
-    );
-    if (_place.kind != PlaceKind.now && _place.kind != PlaceKind.floor) {
-      _go(const Place.floor());
-    }
   }
 
   /// Each host's lanes in use (S4), from the queue Work's header reads. A

@@ -35,8 +35,6 @@ class Sidebar extends StatefulWidget {
     this.onNew,
     this.onNewThread,
     this.stateMessage,
-    this.projectFilter,
-    this.onProjectFilter,
     this.onOpenProjectPage,
     this.lanes = const {},
     this.column = false,
@@ -49,14 +47,8 @@ class Sidebar extends StatefulWidget {
   /// none.
   final Future<void> Function(String host, String sessionId)? onWarm;
 
-  /// The project Now and Work show alone, by name, or null for every one.
-  final String? projectFilter;
-
-  /// What pressing a project's row does: filters Now and Work to it, and a
-  /// second press clears it (studio-work-layout S3).
-  final void Function(String project)? onProjectFilter;
-
-  /// Opens a project's own page from its row's menu.
+  /// Opens a project's own page: what pressing its row does. Null opens the
+  /// project's last agent through [onSelect] instead.
   final void Function(Place place)? onOpenProjectPage;
 
   /// Each host's lanes in use, "3/4". A host with none here says how
@@ -231,28 +223,20 @@ class _SidebarState extends State<Sidebar> {
   }
 
   /// One project (S3): its mark, its name and how many items it holds open.
-  /// The row filters; the project's page and conversation are in its menu.
+  /// The row opens the project's page; its conversation is in its menu.
   Widget _projectRow(NavProject project) {
-    final selected = widget.projectFilter == project.name || project.active;
     final conversation = Place(PlaceKind.project, id: project.id);
-    final filter = widget.onProjectFilter;
     final openPage = widget.onOpenProjectPage;
     return NavRow(
       label: project.name,
       mark: project.running ? Status.running : Status.idle,
       count: project.openItems == 0 ? null : project.openItems,
-      selected: selected,
-      onTap: filter == null
+      selected: project.active,
+      onTap: openPage == null
           ? () => _open(conversation)
-          : () => filter(project.name),
+          : () => openPage(project.board),
       menuTooltip: 'More actions for ${project.name}',
       menu: [
-        if (openPage != null)
-          MenuChoice(
-            'Project page',
-            'Its board and settings',
-            onSelect: () => openPage(project.board),
-          ),
         MenuChoice(
           'Agent',
           'Open this project’s last agent, or start one',

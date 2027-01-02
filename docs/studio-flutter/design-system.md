@@ -383,9 +383,8 @@ whole window. The sidebar holds places, projects and hosts alone.
   with its label as a tooltip and its count as a badge. The selected place is
   filled with `selected` and its icon is `accent`.
 - **Expanded**: the places as `NavRow`s, then
-  one row per project with its open count — a press filters Now and Work to
-  it, a second press clears the filter, and its menu opens the project page or
-  its agent — then the hosts with their lanes (an unreachable one in
+  one row per project with its open count — a press opens the project's page,
+  and its menu opens its agent — then the hosts with their lanes (an unreachable one in
   `err`, saying for how long), the foot places and **Open Fleet in TUI**.
 
 Every icon keeps its place across the two states, because a `NavRow`'s icon is

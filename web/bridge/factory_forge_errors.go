@@ -313,6 +313,9 @@ type factoryObserveState struct {
 	// refused is, per repository id, the refusal of its saved token. It is
 	// memory: a restart finds the refusal again with its first read.
 	refused map[string]factoryTokenRefusal
+	// tokensSavedAt is when a token or repository was last saved, so old
+	// recovery questions raised for a refused token are checked at once.
+	tokensSavedAt time.Time
 }
 
 // factoryTokenRefusal is one repository whose saved token the forge refused.
@@ -350,6 +353,20 @@ func (c *FactoryController) tokenRefusal(repoID string) (factoryTokenRefusal, bo
 // tokenRefusedReason is the sentence a waiting item's status shows.
 func tokenRefusedReason(forge string) string {
 	return forge + " does not accept the saved token for this repository. Save a new one in Settings › Connections."
+}
+
+// RetryRefusedTokens forgets every refusal and wakes the scheduler, so the next
+// pass tries the forge again.
+func (c *FactoryController) RetryRefusedTokens() {
+	if c == nil {
+		return
+	}
+	now := c.now()
+	c.obsMu.Lock()
+	c.obs.refused = nil
+	c.obs.tokensSavedAt = now
+	c.obsMu.Unlock()
+	c.Wake()
 }
 
 // factoryForgeWaitRecord is what the controller remembers about one item

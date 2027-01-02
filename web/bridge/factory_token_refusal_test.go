@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -131,5 +132,152 @@ func TestARefusalIsOnlyA401(t *testing.T) {
 		if class != observePermanent {
 			t.Errorf("%d classified as %d, want observePermanent", status, class)
 		}
+	}
+}
+
+func TestARefusedTokenDuringRecoveryRaisesNoQuestion(t *testing.T) {
+	clock := newResilienceClock()
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := forgeWaitItem(t, s, "refusal-recovery", nil)
+	effects := &forgeWaitTestEffects{name: "GitHub", observeErr: unauthorizedError()}
+	c := NewFactoryController(s, effects, clock.now)
+	if err := c.Recover(context.Background()); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	got, err := s.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Decision != nil {
+		t.Fatalf("a 401 during recovery raised a question: %+v", got.Decision)
+	}
+	if got.State != item.State || got.Version != item.Version {
+		t.Fatalf("a 401 changed the item: state %s -> %s, version %d -> %d", item.State, got.State, item.Version, got.Version)
+	}
+	if !c.isForgeWaiting(item.ID) {
+		t.Fatal("the item was not recorded as waiting on the forge")
+	}
+	rec, ok := c.forgeWaitRecord(item.ID)
+	if !ok {
+		t.Fatal("the item's wait record is missing")
+	}
+	want := tokenRefusedReason("GitHub")
+	if rec.reason != want {
+		t.Fatalf("status reason = %q, want %q", rec.reason, want)
+	}
+}
+
+func TestCheckAgainWithARefusedTokenSaysWhatToDo(t *testing.T) {
+	clock := newResilienceClock()
+	s, err := OpenFactoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item := forgeWaitItem(t, s, "check-refused", func(dst *FactoryItem) {
+		dst.State = "recovering"
+		dst.Decision = &FactoryDecision{ID: "old-decision", Kind: "recovery", Reason: "the old question"}
+	})
+	effects := &forgeWaitTestEffects{name: "GitHub", observeErr: unauthorizedError()}
+	c := NewFactoryController(s, effects, clock.now)
+	_, err = c.Command(context.Background(), item.ID, FactoryCommand{Kind: "reconcile", RequestID: "check-refused-command", ExpectedVersion: item.Version})
+	if err == nil {
+		t.Fatal("Check again with a refused token succeeded")
+	}
+	if !errors.Is(err, ErrFactoryConflict) {
+		t.Fatalf("Check again error = %v, want a conflict (HTTP 409)", err)
+	}
+	want := tokenRefusedReason("GitHub")
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q, want it to say %q", err.Error(), want)
+	}
+	got, err := s.Get(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != item.Version {
+		t.Fatalf("item version = %d, want unchanged %d", got.Version, item.Version)
+	}
+	if got.Decision == nil || got.Decision.ID != "old-decision" || got.Decision.Reason != "the old question" {
+		t.Fatalf("the decision changed during a refused check: %+v", got.Decision)
+	}
+}
+
+func TestAnOldRefusedTokenRecoveryClearsItself(t *testing.T) {
+	reasons := []string{
+		"forge API returned 401: Bad credentials",
+		"set_draft outcome or worker ownership unconfirmed: forge API returned 401: Bad credentials",
+		"Checked again automatically at 2026-12-14T09:00:00Z: forge API returned 401: Bad credentials",
+	}
+	for _, reason := range reasons {
+		t.Run(reason, func(t *testing.T) {
+			clock := newResilienceClock()
+			s, err := OpenFactoryStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			item := forgeWaitItem(t, s, "old-refused", func(dst *FactoryItem) {
+				dst.PRs[0].Draft = false
+				dst.Effects = []FactoryEffect{{ID: "ready", Kind: "set_ready", Status: "completed", ApprovalRevision: 1, Outcome: &FactoryOutcome{EffectID: "ready", Confirmed: true}}}
+				factoryDecision(dst, "recovery", reason, clock.now())
+				dst.State = "recovering"
+			})
+			effects := &forgeWaitTestEffects{name: "GitHub", observation: resilienceGoodObservation(item)}
+			c := NewFactoryController(s, effects, clock.now)
+			clock.advance(time.Second)
+			if err := c.autoSettleRecoveries(context.Background()); err != nil {
+				t.Fatalf("pass failed: %v", err)
+			}
+			got, err := s.Get(item.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Decision != nil {
+				t.Fatalf("the old refused-token recovery did not clear: %+v", got.Decision)
+			}
+			if got.State == "recovering" {
+				t.Fatalf("the item is still recovering")
+			}
+			if effects.observed() != 1 {
+				t.Fatalf("observations = %d, want 1", effects.observed())
+			}
+		})
+	}
+}
+
+func TestSavingATokenChecksOldRecoveriesAtOnce(t *testing.T) {
+	f := newOldLimitFixture(t, "forge API returned 401: Bad credentials", unauthorizedError())
+	if err := f.settle(f.now.Add(time.Second)); err != nil {
+		t.Fatalf("first pass failed: %v", err)
+	}
+	if entries := recommendationHistory(f.current(), factoryAutoReconcileKind); len(entries) != 1 {
+		t.Fatalf("automatic checks after the first pass = %d, want 1", len(entries))
+	}
+	observed := f.fx.observed()
+	if err := f.settle(f.now.Add(time.Minute)); err != nil {
+		t.Fatalf("second pass failed: %v", err)
+	}
+	if got := f.fx.observed(); got != observed {
+		t.Fatalf("the item was checked again within five minutes while refused: %d observes, want %d", got, observed)
+	}
+	f.now = f.now.Add(time.Minute)
+	f.ctl.RetryRefusedTokens()
+	f.fx.mu.Lock()
+	f.fx.observeErr = nil
+	f.fx.mu.Unlock()
+	if err := f.settle(f.now); err != nil {
+		t.Fatalf("third pass failed: %v", err)
+	}
+	if got := f.fx.observed(); got != observed+1 {
+		t.Fatalf("saving a token did not check the old recovery at once: %d observes, want %d", got, observed+1)
+	}
+	got := f.current()
+	if got.Decision != nil {
+		t.Fatalf("the old recovery did not clear after saving a token: %+v", got.Decision)
 	}
 }

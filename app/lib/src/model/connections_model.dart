@@ -462,11 +462,13 @@ class ConnectionsModel extends SectionModel<Connection> {
         template.offeringSubscription(subscriptionsSupported),
     ];
     _subscriptionsSupported = subscriptionsSupported;
+    _read = true;
     replaceItems(_connections());
   }
 
   void _usageChanged() {
     if (isDisposed) return;
+    if (!_read) return;
     replaceItems(_connections());
   }
 
@@ -492,6 +494,10 @@ class ConnectionsModel extends SectionModel<Connection> {
   final _capabilityErrors = <String, String>{};
   final _signIns = <String, ProviderSignIn>{};
   var _subscriptionsSupported = true;
+
+  /// Whether a whole read has landed, so the rows may be rebuilt from what is
+  /// held. A fixture has one from the start.
+  bool _read = false;
 
   /// Where the subscription provider [name]'s sign-in stands, or null when
   /// the host did not say.
@@ -563,10 +569,9 @@ class ConnectionsModel extends SectionModel<Connection> {
   Future<List<Connection>> fetch() async {
     final client = _client;
     if (client == null) return _connections();
-    _repos = await client.repos();
+    final repos = await client.repos();
     final credentials = await client.credentials();
-    _credentials = {for (final one in credentials) one.id: one};
-    _config = await client.models();
+    final config = await client.models();
     // The catalog is read with each refresh: it is built into the agent, so it
     // costs one small call, and a host that was restarted with a newer build
     // offers what that build ships. A failed read leaves the list empty, which
@@ -585,16 +590,16 @@ class ConnectionsModel extends SectionModel<Connection> {
     // failure leaves that provider without a sign-in answer and the others
     // untouched. An agent too old for the route answers 501, and the
     // subscription is then left out of the provider list.
-    _signIns.clear();
-    _subscriptionsSupported = true;
+    final signIns = <String, ProviderSignIn>{};
+    var subscriptionsSupported = true;
     var probed = false;
-    for (final entry in (_config?.providers ?? const {}).entries) {
+    for (final entry in config.providers.entries) {
       if (entry.value.auth != 'oauth') continue;
       probed = true;
       try {
-        _signIns[entry.key] = await client.providerSignIn(entry.key);
+        signIns[entry.key] = await client.providerSignIn(entry.key);
       } catch (error) {
-        if (_isUnsupportedSignIn(error)) _subscriptionsSupported = false;
+        if (_isUnsupportedSignIn(error)) subscriptionsSupported = false;
       }
     }
     final oauthTemplate = templates
@@ -604,13 +609,23 @@ class ConnectionsModel extends SectionModel<Connection> {
       try {
         await client.providerSignIn(oauthTemplate.id);
       } catch (error) {
-        if (_isUnsupportedSignIn(error)) _subscriptionsSupported = false;
+        if (_isUnsupportedSignIn(error)) subscriptionsSupported = false;
       }
     }
+    // Every answer has landed: assign them together so a row rebuild never
+    // draws half a read.
+    _repos = repos;
+    _credentials = {for (final one in credentials) one.id: one};
+    _config = config;
+    _signIns
+      ..clear()
+      ..addAll(signIns);
+    _subscriptionsSupported = subscriptionsSupported;
     _templates = [
       for (final template in templates)
-        template.offeringSubscription(_subscriptionsSupported),
+        template.offeringSubscription(subscriptionsSupported),
     ];
+    _read = true;
     return _connections();
   }
 

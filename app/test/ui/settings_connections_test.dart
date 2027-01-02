@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -5,6 +6,7 @@ import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart' show ModelsConfig;
 import 'package:marshal_app/src/client/transport.dart';
 import 'package:marshal_app/src/model/connections_model.dart';
+import 'package:marshal_app/src/model/provider_usage_model.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/settings/connections_section.dart';
 
@@ -24,6 +26,22 @@ class _Scripted implements Transport {
 
   @override
   Stream<String> lines(Request request) => const Stream.empty();
+}
+
+/// A scripted transport whose credentials answer waits until [hold] completes:
+/// a read caught in the middle.
+class _HeldCredentials extends _Scripted {
+  _HeldCredentials(super.replies, {required this.hold});
+
+  final Completer<void> hold;
+
+  @override
+  Future<Response> send(Request request) async {
+    if (request.method == 'GET' && request.path == '/api/credentials') {
+      await hold.future;
+    }
+    return super.send(request);
+  }
 }
 
 /// Settings' Connections section (F7 decision 7): what a forge credential
@@ -65,6 +83,52 @@ void main() {
       'onAgentCap': 'warn',
     },
   };
+
+  testWidgets('no connection is said to need you while the page loads', (
+    tester,
+  ) async {
+    final hold = Completer<void>();
+    final transport = _HeldCredentials({
+      'GET /api/repos': Response(
+        status: 200,
+        body: jsonEncode([
+          {
+            'id': 'acme-widgets',
+            'url': 'github.com/acme/widgets',
+            'ownerId': 'o',
+            'forge': 'github',
+          },
+        ]),
+      ),
+      'GET /api/credentials': const Response(status: 200, body: '[]'),
+      'GET /api/models': Response(status: 200, body: jsonEncode(modelsBody())),
+    }, hold: hold);
+    final usage = ProviderUsageModel.fixture(
+      now: () => DateTime.utc(2026, 12, 20),
+    );
+    addTearDown(usage.dispose);
+    final model = ConnectionsModel(
+      BridgeClient(transport),
+      host: 'local',
+      usage: usage,
+    );
+    addTearDown(model.dispose);
+    unawaited(model.load());
+    await tester.pump();
+    // A usage reading lands while the credentials are still on their way.
+    await usage.read();
+    await pump(tester, ConnectionsSection(model: model));
+
+    expect(find.textContaining('need you'), findsNothing);
+    expect(find.textContaining('needs you'), findsNothing);
+    expect(find.textContaining('No credential — cannot push'), findsNothing);
+    expect(find.text('acme-widgets'), findsNothing);
+
+    hold.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('acme-widgets'), findsOneWidget);
+    expect(find.textContaining('needs you'), findsOneWidget);
+  });
 
   testWidgets('an ssh credential states its limits', (tester) async {
     final transport = _Scripted({

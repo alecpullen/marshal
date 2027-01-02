@@ -413,3 +413,128 @@ func TestAnAgentAnswerWithoutAgentOptionsKeepsTheChoices(t *testing.T) {
 		t.Fatalf("the choice was dropped by an answer without agent options: %v", saved)
 	}
 }
+
+// modelAndThoughtLevel offers a model and Antigravity's thinking-level option,
+// whose id is thought_level.
+func modelAndThoughtLevel() []extagenttest.Option {
+	return []extagenttest.Option{
+		{
+			ID: "model", Category: "model", Name: "Model", Current: "gemini-4-carbon",
+			Values: []extagenttest.OptionValue{
+				{Value: "gemini-4-carbon", Name: "Gemini 4 Carbon"},
+				{Value: "claude-sonnet-4", Name: "Claude Sonnet 4"},
+			},
+		},
+		{
+			ID: "thought_level", Category: "thought_level", Name: "Effort", Current: "high",
+			Values: []extagenttest.OptionValue{
+				{Value: "low", Name: "Low"},
+				{Value: "high", Name: "High"},
+			},
+		},
+	}
+}
+
+// TestEffortReachesTheThinkingLevel: a choice for effort goes to the agent's
+// one thought_level option, is stored under its own id, and reaches the agent.
+func TestEffortReachesTheThinkingLevel(t *testing.T) {
+	t.Run("stored effort is moved to thought_level", func(t *testing.T) {
+		f := newFixture(t)
+		f.agent.Options = modelAndThoughtLevel()
+		f.setChoice("effort", "low")
+
+		if err := f.run("go"); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		got := configCalls(f.agent)
+		if len(got) != 1 || got[0].ConfigID != "thought_level" || got[0].Value != "low" {
+			t.Fatalf("set_config_option calls = %+v, want thought_level=low", got)
+		}
+		saved, _ := f.store.LoadOptions()
+		if saved["thought_level"] != "low" {
+			t.Errorf("saved choices = %v, want thought_level=low", saved)
+		}
+		if _, ok := saved["effort"]; ok {
+			t.Errorf("saved choices still hold effort: %v", saved)
+		}
+	})
+
+	t.Run("SetOption effort is stored as thought_level", func(t *testing.T) {
+		f := newFixture(t)
+		f.agent.Options = modelAndThoughtLevel()
+		if err := f.run("first"); err != nil {
+			t.Fatalf("first Run: %v", err)
+		}
+		options, err := f.engine.SetOption("effort", "low")
+		if err != nil {
+			t.Fatalf("SetOption: %v", err)
+		}
+		found := false
+		for _, option := range options {
+			if option.ID == "thought_level" {
+				found = true
+				if option.Current != "low" {
+					t.Errorf("thought_level current = %q, want low", option.Current)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("SetOption answered %+v, want the thought_level option", options)
+		}
+		saved, _ := f.store.LoadOptions()
+		if saved["thought_level"] != "low" {
+			t.Errorf("saved choices = %v, want thought_level=low", saved)
+		}
+		if _, ok := saved["effort"]; ok {
+			t.Errorf("saved choices hold effort: %v", saved)
+		}
+		if err := f.run("second"); err != nil {
+			t.Fatalf("second Run: %v", err)
+		}
+		got := configCalls(f.agent)
+		if len(got) != 1 || got[0].ConfigID != "thought_level" || got[0].Value != "low" {
+			t.Fatalf("set_config_option calls = %+v, want thought_level=low", got)
+		}
+	})
+}
+
+// TestAnAgentOfferingEffortKeepsIt: an agent with an option actually called
+// effort keeps the choice under effort, even when it also offers another
+// thought_level option.
+func TestAnAgentOfferingEffortKeepsIt(t *testing.T) {
+	f := newFixture(t)
+	f.agent.Options = []extagenttest.Option{
+		{
+			ID: "model", Category: "model", Name: "Model", Current: "m1",
+			Values: []extagenttest.OptionValue{{Value: "m1", Name: "M1"}},
+		},
+		{
+			ID: "effort", Category: "thought_level", Name: "Effort", Current: "high",
+			Values: []extagenttest.OptionValue{{Value: "low", Name: "Low"}, {Value: "high", Name: "High"}},
+		},
+		{
+			ID: "thought_level", Category: "thought_level", Name: "Other", Current: "high",
+			Values: []extagenttest.OptionValue{{Value: "low", Name: "Low"}, {Value: "high", Name: "High"}},
+		},
+	}
+	if err := f.run("first"); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	if _, err := f.engine.SetOption("effort", "low"); err != nil {
+		t.Fatalf("SetOption: %v", err)
+	}
+	saved, _ := f.store.LoadOptions()
+	if saved["effort"] != "low" {
+		t.Errorf("saved choices = %v, want effort=low", saved)
+	}
+	if _, ok := saved["thought_level"]; ok {
+		t.Errorf("the choice was moved to thought_level: %v", saved)
+	}
+	if err := f.run("second"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	got := configCalls(f.agent)
+	if len(got) != 1 || got[0].ConfigID != "effort" || got[0].Value != "low" {
+		t.Fatalf("set_config_option calls = %+v, want effort=low", got)
+	}
+}

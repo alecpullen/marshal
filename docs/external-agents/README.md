@@ -407,6 +407,15 @@ files are trusted (G7).
 
 `dir` is set by Marshal; a value a client sends is ignored.
 
+Google's terms do not let people share one account, so a new entry is limited
+to its owner from the moment it is added (G3): only that person can start it or
+send messages on it, and the owner may turn the limit off as for any
+sign-in. Added where Marshal cannot tell who is asking, it has no limit. Its
+Claude and GPT models are listed with the others in every picker and are never
+suggested, recommended or a default for factory work (G4). Its two quotas are
+kept apart (G5): using up the Claude and GPT windows does not hold Gemini work.
+An allowed project's own `.agents/mcp_config.json` servers start with it (G7).
+
 ## Accounts
 
 One agent can hold several sign-ins: an account is a name, the person it belongs
@@ -428,13 +437,17 @@ Three limits can be turned on; all are off by default. They keep people apart in
 normal use and are not a lock: everything runs as one user on this machine, so
 anyone who can use the Studio could reach another person's sign-in on purpose.
 
-- **Only the owner sends messages on an account.** Set `ownerOnly` with
+- **Only the owner sends messages on an account.** Antigravity is added with
+  this on, limited to the person who added it. Set `ownerOnly` with
   `marshal agents account add ... --person LOGIN --owner-only`, or on a sign-in
   through the account and owner routes (including the agent's own sign-in,
   `PUT /api/external-agents/{name}/owner`). Others can still read the
   conversation, and the owner is matched without case. Marshal's own turns
   ignore the limit. Limiting needs a trusted identity header; otherwise it is
-  refused, because nobody could send.
+  refused, because nobody could send. Approval of work whose implementer or
+  reviewer names a limited sign-in is allowed only to its owner; a pool leaves
+  such a route out for work its owner did not approve, and approved work keeps
+  going if the limit is turned on later.
 - **A provider takes only some people's work.** `people` in a provider budget
   (`[factory]` host settings) lists the logins whose approved work may use that
   provider. Empty is everyone's. It is applied when work is approved: routes to

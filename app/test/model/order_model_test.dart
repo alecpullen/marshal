@@ -618,4 +618,51 @@ void main() {
     expect(bridge.settings.containsKey('quickDecisions'), isFalse);
     expect(model.quickDecisions, isNull);
   });
+
+  test('an agent whose thinking option is thought_level offers its levels', () {
+    final agent = ExternalAgent(
+      command: 'agy',
+      title: 'Antigravity',
+      plans: false,
+      options: const [
+        AgentOption(
+          id: 'model',
+          category: 'model',
+          name: 'Model',
+          values: [
+            AgentOptionValue(value: 'gemini-4-carbon', name: 'Gemini 4 Carbon'),
+            AgentOptionValue(value: 'claude-sonnet-4', name: 'Claude Sonnet 4'),
+          ],
+        ),
+        AgentOption(
+          id: 'thought_level',
+          category: 'thought_level',
+          name: 'Effort',
+          values: [
+            AgentOptionValue(value: 'low', name: 'Low'),
+            AgentOptionValue(value: 'high', name: 'High'),
+          ],
+        ),
+      ],
+    );
+    final model = OrderModel.fixture(
+      host: 'local',
+      routing: inferenceRouting(),
+      agents: {'antigravity': agent},
+      identity: null,
+    );
+    addTearDown(model.dispose);
+    final usage = inferenceFixture(DateTime.utc(2026, 12, 26, 10));
+    addTearDown(usage.dispose);
+    final addition = model
+        .additions('high', usage)
+        .firstWhere((a) => a.agent, orElse: () => throw StateError('no agent'));
+    expect(addition.models.map((m) => m.model), [
+      'gemini-4-carbon',
+      'claude-sonnet-4',
+    ]);
+    for (final choice in addition.models) {
+      expect(choice.thinkingLevels, ['low', 'high']);
+    }
+  });
 }

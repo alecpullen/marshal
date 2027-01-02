@@ -47,7 +47,28 @@ func (a *factoryAPI) factoryCheckRoutePeople(ctx context.Context, c FactoryConfi
 	var (
 		modelConfig factoryModelConfig
 		loaded      bool
+		agents      map[string]contract.ExternalAgent
+		agentsRead  bool
 	)
+	readAgents := func() (map[string]contract.ExternalAgent, error) {
+		if agentsRead {
+			return agents, nil
+		}
+		agentsRead = true
+		if a.fleet == nil {
+			return nil, nil
+		}
+		raw, err := a.fleet.controlCall(ctx, "config/external_agents", map[string]any{"root": c.ProjectRoot}, false)
+		if err != nil {
+			return nil, err
+		}
+		var answer contract.ExternalAgents
+		if err := json.Unmarshal(raw, &answer); err != nil {
+			return nil, fmt.Errorf("bridge: decode the external agents answer: %w", err)
+		}
+		agents = answer.Agents
+		return agents, nil
+	}
 	// The backup route escalation moves the implementer to runs without a new
 	// approval, so the approver answers for it here.
 	var fallback json.RawMessage
@@ -71,7 +92,14 @@ func (a *factoryAPI) factoryCheckRoutePeople(ctx context.Context, c FactoryConfi
 		if spec.pooled || len(spec.route) == 0 {
 			continue
 		}
-		if _, isAgent := factoryAgentRouteOf(spec.route); isAgent {
+		if agent, isAgent := factoryAgentRouteOf(spec.route); isAgent {
+			listed, err := readAgents()
+			if err != nil {
+				return err
+			}
+			if refusal := factoryAgentOwnerRefusal(listed, agent.Agent, by); refusal != nil {
+				return refusal
+			}
 			continue
 		}
 		var read factoryRouteRead

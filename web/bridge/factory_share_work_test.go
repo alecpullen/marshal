@@ -58,8 +58,8 @@ func roomClose(a, b factoryProviderRoom) bool {
 	return d < 1e-9
 }
 
-func shareRoomFunc(rooms map[string]factoryProviderRoom) func(string) factoryProviderRoom {
-	return func(provider string) factoryProviderRoom {
+func shareRoomFunc(rooms map[string]factoryProviderRoom) func(string, string) factoryProviderRoom {
+	return func(provider, model string) factoryProviderRoom {
 		return rooms[provider]
 	}
 }
@@ -67,7 +67,7 @@ func shareRoomFunc(rooms map[string]factoryProviderRoom) func(string) factoryPro
 func TestShareRoutes(t *testing.T) {
 	settings := shareTestSettings()
 	now := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
-	both := func(alpha, beta factoryProviderRoom) func(string) factoryProviderRoom {
+	both := func(alpha, beta factoryProviderRoom) func(string, string) factoryProviderRoom {
 		return shareRoomFunc(map[string]factoryProviderRoom{"alpha": alpha, "beta": beta})
 	}
 
@@ -79,7 +79,7 @@ func TestShareRoutes(t *testing.T) {
 	busyReadingBeta := reading("beta", "week", 0.4, 48*time.Hour, now)
 	busyStub := newPlanUsageStub(busyReading, busyReadingBeta)
 	busySeam := busyStub.seam()
-	busySeam.day = func(provider string) (contract.ProviderDay, bool) { return busyDay, true }
+	busySeam.day = func(provider, model string) (contract.ProviderDay, bool) { return busyDay, true }
 	busyController := NewFactoryController(nil, nil, func() time.Time { return now })
 	busyController.SetPlanUsage(busySeam)
 	alphaRoute := FactoryProviderPoolRoute{Model: "alpha/m1"}
@@ -92,7 +92,7 @@ func TestShareRoutes(t *testing.T) {
 	cases := []struct {
 		name    string
 		planned []factoryPlannedRoute
-		room    func(string) factoryProviderRoom
+		room    func(string, string) factoryProviderRoom
 		last    string
 		want    []string
 	}{
@@ -215,13 +215,13 @@ func TestProviderRoom(t *testing.T) {
 	roomFor := func(readings []contract.ProviderUsage, days map[string]contract.ProviderDay, provider string, items []FactoryItem) factoryProviderRoom {
 		stub := newPlanUsageStub(readings...)
 		seam := stub.seam()
-		seam.day = func(p string) (contract.ProviderDay, bool) {
+		seam.day = func(p, model string) (contract.ProviderDay, bool) {
 			d, ok := days[p]
 			return d, ok
 		}
 		c := NewFactoryController(nil, nil, func() time.Time { return now })
 		c.SetPlanUsage(seam)
-		return c.factoryProviderRoom(settings, items, now)(provider)
+		return c.factoryProviderRoom(settings, items, now)(provider, "")
 	}
 
 	weekReading := reading("alpha", "week", 0.25, 72*time.Hour, now)
@@ -295,13 +295,13 @@ func TestProviderRoom(t *testing.T) {
 				stub := newPlanUsageStub(tc.readings...)
 				stub.stale("alpha")
 				seam := stub.seam()
-				seam.day = func(p string) (contract.ProviderDay, bool) {
+				seam.day = func(p, model string) (contract.ProviderDay, bool) {
 					d, ok := tc.days[p]
 					return d, ok
 				}
 				c := NewFactoryController(nil, nil, func() time.Time { return now })
 				c.SetPlanUsage(seam)
-				if got := c.factoryProviderRoom(settings, nil, now)("alpha"); !roomClose(got, tc.want) {
+				if got := c.factoryProviderRoom(settings, nil, now)("alpha", ""); !roomClose(got, tc.want) {
 					t.Fatalf("room = %+v, want %+v", got, tc.want)
 				}
 				return
@@ -316,14 +316,14 @@ func TestProviderRoom(t *testing.T) {
 	t.Run("running turns cost their share", func(t *testing.T) {
 		stub := newPlanUsageStub(weekReading)
 		seam := stub.seam()
-		seam.day = func(string) (contract.ProviderDay, bool) {
+		seam.day = func(string, string) (contract.ProviderDay, bool) {
 			return contract.ProviderDay{Window: "week", Room: 0.2, Today: 0.05, DaysLeft: 4}, true
 		}
 		c := NewFactoryController(nil, nil, func() time.Time { return now })
 		c.SetPlanUsage(seam)
 		route := FactoryProviderPoolRoute{Model: "alpha/m1"}
 		items := []FactoryItem{{ID: "a", Effects: []FactoryEffect{{ID: "e", Kind: "implement", Status: "dispatched", PoolRoute: &route}}}}
-		got := c.factoryProviderRoom(settings, items, now)("alpha")
+		got := c.factoryProviderRoom(settings, items, now)("alpha", "")
 		want := factoryProviderRoom{Known: true, Left: 0.75 - factoryShareTurnCost}
 		if !roomClose(got, want) {
 			t.Fatalf("room = %+v, want %+v", got, want)
@@ -342,12 +342,12 @@ func TestProviderRoom(t *testing.T) {
 			ObservedAt: now.UTC().Format(time.RFC3339),
 		})
 		seam := stub.seam()
-		seam.day = func(string) (contract.ProviderDay, bool) {
+		seam.day = func(string, string) (contract.ProviderDay, bool) {
 			return contract.ProviderDay{Window: "week", Room: 0.2, Today: 0.05, DaysLeft: 4}, true
 		}
 		c := NewFactoryController(nil, nil, func() time.Time { return now })
 		c.SetPlanUsage(seam)
-		if got := c.factoryProviderRoom(host, nil, now)("alpha"); got.Tight {
+		if got := c.factoryProviderRoom(host, nil, now)("alpha", ""); got.Tight {
 			t.Fatalf("a 5-hour window at 55%% is tight at a 60%% spill, room = %+v", got)
 		}
 	})
@@ -400,7 +400,7 @@ func newShareWorkController(t *testing.T, settings FactoryHostSettings, days map
 	}
 	stub := newPlanUsageStub(readings...)
 	seam := stub.seam()
-	seam.day = func(p string) (contract.ProviderDay, bool) {
+	seam.day = func(p, model string) (contract.ProviderDay, bool) {
 		d, ok := days[p]
 		return d, ok
 	}

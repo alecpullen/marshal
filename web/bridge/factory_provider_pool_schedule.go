@@ -161,7 +161,7 @@ func (c *FactoryController) providerPoolStatus() []FactoryProviderPoolStatus {
 		status := FactoryProviderPoolStatus{
 			Provider:       profile,
 			Turns:          budget.Turns,
-			Reserved:       reserved[profile],
+			Reserved:       factoryPoolReservedForProfile(reserved, profile),
 			Requests:       budget.Requests,
 			FullSpeedTurns: budget.FullSpeedTurns,
 			MarshalTurn:    marshalProvider != "" && marshalProvider == profile,
@@ -209,9 +209,11 @@ func factoryPoolReserves(e FactoryEffect) bool {
 	return false
 }
 
-// factoryPoolReservedTurns counts, per provider profile, the pooled turns —
+// factoryPoolReservedTurns counts, per route capacity key, the pooled turns —
 // implementer and reviewer — that currently hold a route reservation across
-// every item of the journal.
+// every item of the journal. A non-Antigravity route's key is its provider
+// profile; an Antigravity route's is its profile and quota group, keeping the
+// two quota pools apart.
 func factoryPoolReservedTurns(items []FactoryItem) map[string]int {
 	out := map[string]int{}
 	for _, i := range items {
@@ -219,12 +221,27 @@ func factoryPoolReservedTurns(items []FactoryItem) map[string]int {
 			if !factoryPoolReserves(e) {
 				continue
 			}
-			if profile := factoryPoolRouteProfile(*e.PoolRoute); profile != "" {
-				out[profile]++
+			if key := factoryPoolRouteCapacityKey(*e.PoolRoute); key != "" {
+				out[key]++
 			}
 		}
 	}
 	return out
+}
+
+// factoryPoolReservedForProfile totals the reservations held against every
+// quota group of one provider profile.
+func factoryPoolReservedForProfile(reserved map[string]int, profile string) int {
+	if profile == "" {
+		return 0
+	}
+	n := reserved[profile]
+	for key, count := range reserved {
+		if strings.HasPrefix(key, profile+"\x00") {
+			n += count
+		}
+	}
+	return n
 }
 
 // factoryPoolCapacity is what one provider profile has been observed to allow
@@ -252,7 +269,7 @@ func factorySelectPoolRoute(planned []factoryPlannedRoute, capacity map[string]f
 		if profile == "" {
 			continue
 		}
-		c := capacity[profile]
+		c := capacity[factoryPoolRouteCapacityKey(plan.Route)]
 		if c.Held || now.Before(c.Until) {
 			continue
 		}
@@ -310,21 +327,24 @@ func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolR
 	// (priority routing R7), so its provider is read once before obsMu is taken.
 	marshalProvider := c.factoryMarshalTurnProvider()
 	out := map[string]factoryPoolCapacity{}
+	routeOf := map[string]FactoryProviderPoolRoute{}
 	factoryLocked(&c.obsMu, func() {
 		for _, route := range routes {
 			profile := factoryPoolRouteProfile(route)
 			if profile == "" {
 				continue
 			}
-			if _, ok := out[profile]; ok {
+			key := factoryPoolRouteCapacityKey(route)
+			if _, ok := out[key]; ok {
 				continue
 			}
+			routeOf[key] = route
 			budget := settings.ProviderBudgets[profile]
 			fullSpeed := budget.FullSpeedTurns
 			if fullSpeed == 0 {
 				fullSpeed = budget.Turns
 			}
-			reservedTurns := reserved[profile]
+			reservedTurns := factoryPoolReservedForProfile(reserved, profile)
 			if marshalProvider != "" && marshalProvider == profile {
 				reservedTurns++
 			}
@@ -335,11 +355,13 @@ func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolR
 			if until, held := c.poolRoutePausedLocked(route, now); held && until.After(cap.Until) {
 				cap.Until = until
 			}
-			out[profile] = cap
+			out[key] = cap
 		}
 	})
-	for profile, cap := range out {
-		hold, ok := c.providerStop(settings, profile, tier, now)
+	for key, cap := range out {
+		route := routeOf[key]
+		profile := factoryPoolRouteProfile(route)
+		hold, ok := c.providerStop(settings, profile, factoryPoolRouteModel(route), tier, now)
 		if !ok {
 			continue
 		}
@@ -348,7 +370,7 @@ func (c *FactoryController) factoryPoolCapacityFor(routes []FactoryProviderPoolR
 		if !hold.until.IsZero() && hold.until.After(cap.Until) {
 			cap.Until = hold.until
 		}
-		out[profile] = cap
+		out[key] = cap
 	}
 	return out
 }

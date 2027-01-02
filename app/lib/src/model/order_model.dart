@@ -666,9 +666,20 @@ class OrderModel extends ChangeNotifier {
           ref: '$id/$value',
           provider: id,
           model: value,
-          thinkingLevels: _optionValues(options, 'effort'),
+          thinkingLevels: _thinkingOptionValues(options),
         ),
     ];
+  }
+
+  /// The values of the agent's thinking-level option, found by its category
+  /// so an agent calling the option thought_level or effort is read the same.
+  static List<String> _thinkingOptionValues(List<AgentOption> options) {
+    for (final option in options) {
+      if (option.category == 'thought_level') {
+        return [for (final value in option.values) value.value];
+      }
+    }
+    return const [];
   }
 
   /// The addition a row's sheet edits: its provider with the models it offers,

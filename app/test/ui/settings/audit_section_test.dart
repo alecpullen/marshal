@@ -9,16 +9,20 @@ contract.AuditRecord _record({
   required String ts,
   required String route,
   contract.Actor actor = const contract.Actor(kind: 'person', name: 'alice'),
+  String surface = 'web',
   String? project,
+  int status = 200,
+  String? reason,
   List<contract.AuditChange> changes = const [],
 }) => contract.AuditRecord(
   ts: ts,
   actor: actor,
-  surface: 'web',
+  surface: surface,
   method: 'PUT',
   route: route,
   project: project,
-  status: 200,
+  status: status,
+  reason: reason,
   changes: changes,
 );
 
@@ -77,19 +81,92 @@ void main() {
     await pump(tester, model);
 
     expect(
-      find.text(
-        'Web · PUT /api/factory/host-settings · lanes → 16 · '
-        'checkoutGrace → 5m',
-      ),
+      find.text('From the Studio · lanes → 16 · checkoutGrace → 5m'),
       findsOneWidget,
     );
-    expect(
-      find.text('Web · PUT /api/factory/host-settings · maxRounds · attempts'),
-      findsOneWidget,
-    );
+    expect(find.text('From the Studio · maxRounds · attempts'), findsOneWidget);
     // A record with no changes shows no short form: its line is what it always
     // was.
-    expect(find.text('Web · POST /api/projects'), findsOneWidget);
+    expect(find.text('From the Studio'), findsOneWidget);
+  });
+
+  testWidgets('a row names no route', (tester) async {
+    final model = AuditLogModel.fixture(
+      records: [
+        _record(
+          ts: '2026-12-17T03:55:00Z',
+          route: 'PUT /api/factory/host-settings',
+          changes: const [contract.AuditChange(field: 'lanes', value: '16')],
+        ),
+      ],
+      now: () => now,
+    );
+    addTearDown(model.dispose);
+    await pump(tester, model);
+
+    expect(find.text('From the Studio · lanes → 16'), findsOneWidget);
+    expect(find.textContaining('/api/'), findsNothing);
+    expect(find.text('From this computer'), findsNothing);
+  });
+
+  testWidgets('a refusal with no reason ends at the word', (tester) async {
+    final model = AuditLogModel.fixture(
+      records: [
+        _record(
+          ts: '2026-12-17T03:55:00Z',
+          route: 'POST /api/projects',
+          status: 409,
+        ),
+      ],
+      now: () => now,
+    );
+    addTearDown(model.dispose);
+    await pump(tester, model);
+
+    expect(find.text('From the Studio · Refused'), findsOneWidget);
+  });
+
+  testWidgets('a refusal with a reason gives it', (tester) async {
+    final model = AuditLogModel.fixture(
+      records: [
+        _record(
+          ts: '2026-12-17T03:55:00Z',
+          route: 'POST /api/factory/items/{id}/commands',
+          surface: 'socket',
+          status: 409,
+          reason: 'the item is not a draft',
+        ),
+      ],
+      now: () => now,
+    );
+    addTearDown(model.dispose);
+    await pump(tester, model);
+
+    expect(
+      find.text('From this computer · Refused: the item is not a draft'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('the detail still shows the route', (tester) async {
+    final model = AuditLogModel.fixture(
+      records: [
+        _record(
+          ts: '2026-12-17T03:55:00Z',
+          route: 'POST /api/projects',
+          project: '/srv/widgets',
+        ),
+      ],
+      now: () => now,
+    );
+    addTearDown(model.dispose);
+    await pump(tester, model);
+
+    await tester.tap(find.text('alice added project widgets'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('POST /api/projects'), findsOneWidget);
+    expect(find.text('Web'), findsOneWidget);
   });
 
   testWidgets('a record with changes shows what changed in its sheet', (

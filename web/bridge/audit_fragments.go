@@ -199,6 +199,7 @@ var auditFragments = map[string]auditFragment{
 	"POST /api/agents/{id}/hold":                                {Fragment: "held an agent"},
 	"POST /api/agents/{id}/exit":                                {Fragment: "exited an agent"},
 	"POST /api/agents/{id}/verify":                              {Fragment: "verified an agent"},
+	"POST /api/agents/{id}/hooks":                               {Fragment: "managed agent hooks"},
 	"POST /api/agents/{id}/budget/override":                     {Fragment: "overrode a budget"},
 	"POST /api/agents/{id}/plan/snapshots":                      {Fragment: "froze a plan for an agent"},
 	"POST /api/agents/{id}/plan/snapshots/{snapshotId}/handoff": {Fragment: "handed a plan to the factory"},

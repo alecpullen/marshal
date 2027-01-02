@@ -180,6 +180,8 @@ final _codecs = <String, _Codec>{
   'FactoryHealth': (json) => FactoryHealth.fromJson(_object(json)).toJson(),
   'FactoryProviderHold': (json) =>
       FactoryProviderHold.fromJson(_object(json)).toJson(),
+  'FactoryTokenRefusal': (json) =>
+      FactoryTokenRefusal.fromJson(_object(json)).toJson(),
   'FactoryCompletion': (json) =>
       FactoryCompletion.fromJson(_object(json)).toJson(),
   'FactoryCompletionRecord': (json) =>

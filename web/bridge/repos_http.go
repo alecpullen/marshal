@@ -260,6 +260,7 @@ func (s *Server) registerRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.fleet.auditf(AuditEvent{Event: AuditRepoRegistered, OwnerID: DefaultOwnerID, RepoID: repo.ID})
+	s.fleet.factory.RetryRefusedTokens()
 	// Probe the instance, so the person who just registered it can read what it
 	// reports itself as and which operations its API offers (design F7). It is
 	// best-effort: a registration never fails because an instance is down, and

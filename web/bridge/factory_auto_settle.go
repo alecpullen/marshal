@@ -49,14 +49,16 @@ func factoryAutoSettleDue(i FactoryItem, now time.Time) bool {
 }
 
 // factoryOldForgeLimitDecision reports whether d is the recovery decision an
-// older build raised for a forge rate limit or outage: its reason is the forge
-// API error's own sentence, "forge API returned 403: ... rate limit", a 429,
-// or a 5xx.
+// older build raised for a forge rate limit or outage: its reason contains the
+// forge API error's own sentence, "forge API returned 403: ... rate limit", a
+// 429, a 5xx, or a 401. The sentence can follow
+// "set_draft outcome or worker ownership unconfirmed: " or
+// "Checked again automatically at <time>: ".
 func factoryOldForgeLimitDecision(d *FactoryDecision) bool {
 	if d == nil || d.Kind != "recovery" {
 		return false
 	}
-	rest, ok := strings.CutPrefix(d.Reason, "forge API returned ")
+	_, rest, ok := strings.Cut(d.Reason, "forge API returned ")
 	if !ok {
 		return false
 	}
@@ -72,6 +74,8 @@ func factoryOldForgeLimitDecision(d *FactoryDecision) bool {
 		return false
 	}
 	switch {
+	case status == 401:
+		return true
 	case status == 429:
 		return true
 	case status >= 500 && status <= 599:
@@ -90,7 +94,15 @@ func (c *FactoryController) oldRateLimitAutoSettleDue(i FactoryItem, now time.Ti
 	if i.State != "recovering" || !factoryOldForgeLimitDecision(i.Decision) {
 		return false
 	}
-	if pause := c.forgePauseUntil(); !pause.IsZero() && now.Before(pause) {
+	c.obsMu.Lock()
+	pause := c.obs.pauseUntil
+	ref, refused := c.obs.refused[i.RepoID]
+	savedAt := c.obs.tokensSavedAt
+	c.obsMu.Unlock()
+	if !pause.IsZero() && now.Before(pause) {
+		return false
+	}
+	if refused && now.Before(ref.next) {
 		return false
 	}
 	var last time.Time
@@ -100,7 +112,10 @@ func (c *FactoryController) oldRateLimitAutoSettleDue(i FactoryItem, now time.Ti
 		}
 	}
 	if !last.IsZero() && now.Sub(last) < factoryAutoSettleOldLimitEvery {
-		return false
+		// A token saved after the last check sends it again at once.
+		if savedAt.IsZero() || !last.Before(savedAt) {
+			return false
+		}
 	}
 	return true
 }

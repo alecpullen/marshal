@@ -460,6 +460,11 @@
     "reason": "its week window is 96% used",
     "until": "2026-11-17T10:40:00Z"
   },
+  "FactoryTokenRefusal": {
+    "repoId": "repo-1",
+    "forge": "GitHub",
+    "since": "2026-11-17T09:40:00Z"
+  },
   "FactoryItemClosed": {
     "id": "item-8",
     "title": "Work item thread",

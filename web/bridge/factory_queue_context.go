@@ -1127,6 +1127,16 @@ func (q *factoryQueueContext) waitingOn(i FactoryItem, now time.Time) (string, t
 			}
 			return contract.FactoryWaitingPerson, since
 		}
+		// The repository's saved token was refused: the item waits on the
+		// forge whatever step it was about to take, so its status names the
+		// token rather than a check it is no longer reading. This comes after
+		// the person's question and the worker's ask, both of which need a
+		// person whatever the token is doing.
+		if factoryUsesForge(i) {
+			if ref, ok := c.tokenRefusal(i.RepoID); ok {
+				return contract.FactoryWaitingForge, ref.since
+			}
+		}
 		since, failing := func() (time.Time, bool) {
 			c.obsMu.Lock()
 			defer c.obsMu.Unlock()

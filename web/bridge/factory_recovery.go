@@ -171,11 +171,16 @@ func (c *FactoryController) Recover(ctx context.Context) error {
 type factoryForgeWait struct {
 	Until time.Time
 	Cause error
+	// Refused is true when the forge refused the saved token.
+	Refused bool
 }
 
 func (e *factoryForgeWait) Error() string {
 	if e == nil {
 		return "forge failure"
+	}
+	if e.Refused {
+		return "forge refused the saved token: " + e.Cause.Error()
 	}
 	if !e.Until.IsZero() {
 		return fmt.Sprintf("forge rate limited until %s: %v", e.Until.UTC().Format(time.RFC3339), e.Cause)
@@ -222,14 +227,23 @@ func forgeWaitReason(name string, until time.Time) string {
 // forgeWaitMessage is the refusal a person's reconcile or recover command
 // answers with when it meets a forge failure that waiting cures.
 func (c *FactoryController) forgeWaitMessage(item FactoryItem, wait *factoryForgeWait) string {
-	return forgeWaitReason(c.forgeDisplayName(item), wait.Until)
+	name := c.forgeDisplayName(item)
+	if wait.Refused {
+		return tokenRefusedReason(name)
+	}
+	return forgeWaitReason(name, wait.Until)
 }
 
 // recordForgeWaiting remembers that item is waiting for the forge to answer
 // again, and the words its status says while it does.
 func (c *FactoryController) recordForgeWaiting(item FactoryItem, wait *factoryForgeWait, now time.Time) {
+	name := c.forgeDisplayName(item)
+	reason := forgeWaitReason(name, wait.Until)
+	if wait.Refused {
+		reason = tokenRefusedReason(name)
+	}
 	rec := factoryForgeWaitRecord{
-		reason: forgeWaitReason(c.forgeDisplayName(item), wait.Until),
+		reason: reason,
 		since:  now,
 		until:  wait.Until,
 	}
@@ -300,16 +314,17 @@ func (c *FactoryController) reconcileForgeWaiters(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		c.obsMu.Lock()
-		f := c.obs.failing[id]
-		backoff := f != nil && now.Before(f.next)
-		c.obsMu.Unlock()
-		if backoff {
-			continue
-		}
 		item, err := c.store.Get(id)
 		if err != nil || !factoryOwnsState(item.State) {
 			c.clearForgeWaiting(id)
+			continue
+		}
+		c.obsMu.Lock()
+		f := c.obs.failing[id]
+		backoff := f != nil && now.Before(f.next)
+		ref, refused := c.obs.refused[item.RepoID]
+		c.obsMu.Unlock()
+		if backoff || (refused && now.Before(ref.next)) {
 			continue
 		}
 		_, err = c.reconcile(ctx, item, false, "")
@@ -337,6 +352,13 @@ func (c *FactoryController) forgeFailureWait(item FactoryItem, failure error, cl
 	switch class {
 	case observeRateLimited:
 		return &factoryForgeWait{Until: until, Cause: failure}
+	case observeUnauthorized:
+		now := c.now()
+		forgeName := c.forgeDisplayName(item)
+		c.obsMu.Lock()
+		c.noteTokenRefusalLocked(item.RepoID, forgeName, now)
+		c.obsMu.Unlock()
+		return &factoryForgeWait{Refused: true, Cause: failure}
 	case observeCancelled:
 		return &factoryForgeWait{Cause: failure}
 	case observeTransient:

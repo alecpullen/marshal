@@ -671,7 +671,16 @@ func (c *FactoryController) runCompletionStep(ctx context.Context, item FactoryI
 		// Check the reviewed head, leaving conflicts and up-to-date branch
 		// requirements to the forge. Advancing the base alone costs no round.
 		ci, err := forge.ObserveFactoryCI(ctx, repo, step.HeadSHA, cred)
-		if err != nil || ci.HeadSHA != step.HeadSHA || len(item.Approvals) == 0 {
+		if err != nil {
+			class, _ := classifyObservationFailure(ctx, err, c.now())
+			if class != observePermanent {
+				// Nothing was dispatched and a read repeats safely: the entry stays
+				// as it is, as it does for a failed read of the pull request.
+				return nil
+			}
+			return c.stopCompletionStep(item.ID, n, "failed", fmt.Sprintf("cannot read the checks for pull request #%d at %s: %v", step.Number, factorySeedShortSHA(step.HeadSHA), err))
+		}
+		if ci.HeadSHA != step.HeadSHA || len(item.Approvals) == 0 {
 			return c.stopCompletionStep(item.ID, n, "failed", fmt.Sprintf("cannot verify checks for pull request #%d at %s", step.Number, factorySeedShortSHA(step.HeadSHA)))
 		}
 		expected, acknowledged := factoryRequiredChecks(item)

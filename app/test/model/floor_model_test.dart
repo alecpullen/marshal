@@ -902,11 +902,13 @@ void main() {
       String refused = '',
       List<FactoryProviderPause>? providerPauses,
       List<FactoryProviderPoolStatus>? providerPools,
+      List<FactoryTokenRefusal>? tokenRefusals,
       List<FactorySignal>? signals,
       DaemonRestart? restart,
     }) => FactoryHealth(
       providerPauses: providerPauses,
       providerPools: providerPools,
+      tokenRefusals: tokenRefusals,
       signals: signals,
       scheduler: scheduler,
       lastPassAt: '2026-11-17T09:55:00Z',
@@ -927,6 +929,61 @@ void main() {
                   refused: refused,
                 )),
     );
+
+    test('a refused token gives one warning row naming the forge and repo', () {
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          tokenRefusals: const [
+            FactoryTokenRefusal(
+              repoID: 'acme/marshal',
+              forge: 'GitHub',
+              since: '2026-11-17T09:40:00Z',
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows, hasLength(1));
+      final row = rows.single;
+      expect(row.tone, HealthTone.warning);
+      expect(row.title, 'GitHub refuses the saved token');
+      expect(
+        row.detail,
+        'Work on acme/marshal waits. Save a new token in '
+        'Settings › Connections, and it goes on by itself.',
+      );
+    });
+
+    test('two refused repositories give two rows', () {
+      final rows = factoryHealthRows(
+        'local',
+        health(
+          tokenRefusals: const [
+            FactoryTokenRefusal(
+              repoID: 'acme/marshal',
+              forge: 'GitHub',
+              since: '2026-11-17T09:40:00Z',
+            ),
+            FactoryTokenRefusal(
+              repoID: 'acme/other',
+              forge: 'GitHub',
+              since: '2026-11-17T09:41:00Z',
+            ),
+          ],
+        ),
+        now,
+      );
+      expect(rows, hasLength(2));
+      expect(rows.map((r) => r.title), [
+        'GitHub refuses the saved token',
+        'GitHub refuses the saved token',
+      ]);
+    });
+
+    test('an absent tokenRefusals field gives no row', () {
+      expect(factoryHealthRows('local', health(), now), isEmpty);
+    });
 
     test('a healthy factory has no health rows', () {
       expect(factoryHealthRows('local', health(), now), isEmpty);

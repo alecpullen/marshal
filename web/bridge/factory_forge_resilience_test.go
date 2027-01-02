@@ -279,12 +279,12 @@ func itemHasEvent(i FactoryItem, kind string) bool {
 // A decision raised for a permanent failure is not the factory's to clear: a
 // success does not take a question the person was asked away from them.
 func TestFactoryPermanentCIUnavailableDecisionIsNotAutoCleared(t *testing.T) {
-	x := newResilienceFixture(t, failFor(&forgeAPIError{statusCode: 401, message: "Bad credentials"}))
+	x := newResilienceFixture(t, failFor(&forgeAPIError{statusCode: 403, message: "Forbidden"}))
 	i := resilienceItem(t, x.s, "plan", nil)
 	x.tick(t)
 	raised := x.item(t, i.ID)
 	if raised.Decision == nil || raised.Decision.Kind != "ci_unavailable" || factoryTransientDecision(raised.Decision) {
-		t.Fatalf("a 401 raised %+v", raised.Decision)
+		t.Fatalf("a 403 raised %+v", raised.Decision)
 	}
 	x.f.setScript(func(_ int, it FactoryItem) (FactoryObservation, error) { return resilienceGoodObservation(it), nil })
 	x.clock.advance(time.Hour)
@@ -295,7 +295,7 @@ func TestFactoryPermanentCIUnavailableDecisionIsNotAutoCleared(t *testing.T) {
 }
 
 func TestFactoryAuthErrorRaisesCIUnavailablePromptly(t *testing.T) {
-	for _, status := range []int{401, 403, 404} {
+	for _, status := range []int{403, 404} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			x := newResilienceFixture(t, failFor(&forgeAPIError{statusCode: status, message: "denied"}))
 			i := resilienceItem(t, x.s, "plan", nil)
@@ -471,7 +471,7 @@ func TestClassifyObservationFailure(t *testing.T) {
 		{"none", live, nil, observeOK},
 		{"502", live, &forgeAPIError{statusCode: 502}, observeTransient},
 		{"408", live, &forgeAPIError{statusCode: 408}, observeTransient},
-		{"401", live, &forgeAPIError{statusCode: 401}, observePermanent},
+		{"401", live, &forgeAPIError{statusCode: 401}, observeUnauthorized},
 		{"404", live, &forgeAPIError{statusCode: 404}, observePermanent},
 		{"403 permission", live, &forgeAPIError{statusCode: 403, message: "Resource not accessible"}, observePermanent},
 		{"timeout", live, timeoutError{}, observeTransient},
@@ -855,7 +855,7 @@ func queuedResilienceItem(t *testing.T, s *FactoryStore, request string) Factory
 }
 
 func TestFactoryQueuedItemAsksWhenTheForgeRefusesTheRepository(t *testing.T) {
-	for _, status := range []int{401, 403, 404} {
+	for _, status := range []int{403, 404} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			fae := &forgeAPIError{statusCode: status, message: "denied"}
 			x := newResilienceFixture(t, func(int, FactoryItem) (FactoryObservation, error) {

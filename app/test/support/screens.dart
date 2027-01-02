@@ -17894,6 +17894,13 @@ Widget _floorChecksCantBeRead({StateKind? state}) => FloorScreen(
         forgePausedTil: '',
         failingItems: 2,
         idleItems: 0,
+        tokenRefusals: const [
+          contract.FactoryTokenRefusal(
+            repoID: 'acme/marshal',
+            forge: 'GitHub',
+            since: '2026-11-17T09:40:00Z',
+          ),
+        ],
       ),
       shellNow,
     ),

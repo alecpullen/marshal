@@ -23420,6 +23420,36 @@ class FactoryProviderHold {
   }
 }
 
+/// FactoryTokenRefusal is one repository whose saved token the forge refuses.
+/// Its items wait where they are until a token is accepted.
+class FactoryTokenRefusal {
+  const FactoryTokenRefusal({
+    required this.repoID,
+    required this.forge,
+    required this.since,
+  });
+
+  final String repoID;
+  final String forge;
+  final String since;
+
+  factory FactoryTokenRefusal.fromJson(Map<String, dynamic> json) {
+    return FactoryTokenRefusal(
+      repoID: json['repoId'] as String,
+      forge: json['forge'] as String,
+      since: json['since'] as String,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final json = <String, dynamic>{};
+    json['repoId'] = repoID;
+    json['forge'] = forge;
+    json['since'] = since;
+    return json;
+  }
+}
+
 /// FactoryProviderPoolStatus is one provider profile's factory budget and use:
 /// the caps the operator set, the implementer turns it has reserved, the
 /// inference requests now in flight, and when a temporary capacity wait on its
@@ -23520,6 +23550,7 @@ class FactoryHealth {
     this.lastError,
     required this.lastErrorAt,
     required this.forgePausedTil,
+    this.tokenRefusals,
     this.providerPauses,
     this.pause,
     this.providerHolds,
@@ -23564,6 +23595,10 @@ class FactoryHealth {
   /// is not paused. It is only ever in the future: a pause that has lifted is
   /// served as no pause at all.
   final String forgePausedTil;
+  /// TokenRefusals are the repositories whose saved token the forge refuses
+  /// with a 401. Their items wait where they are until a token is accepted.
+  /// None at all is omitted.
+  final List<FactoryTokenRefusal>? tokenRefusals;
   /// ProviderPauses are the model providers the factory has paused because
   /// one refused a worker's turn with a rate, usage or quota limit, the one
   /// lifting last first. A pause holds the turns on that provider, not the
@@ -23619,6 +23654,10 @@ class FactoryHealth {
       lastError: json['lastError'] as String?,
       lastErrorAt: json['lastErrorAt'] as String,
       forgePausedTil: json['forgePausedUntil'] as String,
+      tokenRefusals: _listOrNull(
+        json['tokenRefusals'],
+        (value) => _object(value, FactoryTokenRefusal.fromJson),
+      ),
       providerPauses: _listOrNull(
         json['providerPauses'],
         (value) => _object(value, FactoryProviderPause.fromJson),
@@ -23671,6 +23710,11 @@ class FactoryHealth {
     }
     json['lastErrorAt'] = lastErrorAt;
     json['forgePausedUntil'] = forgePausedTil;
+    if (tokenRefusals != null) {
+      json['tokenRefusals'] = [
+        for (final value in tokenRefusals!) value.toJson(),
+      ];
+    }
     if (providerPauses != null) {
       json['providerPauses'] = [
         for (final value in providerPauses!) value.toJson(),

@@ -395,7 +395,7 @@ func TestAPermanentFailureStillAsksAtOnce(t *testing.T) {
 	}
 	defer s.Close()
 	item := forgeWaitItem(t, s, "permanent", nil)
-	effects := &forgeWaitTestEffects{name: "GitHub", observeErr: &forgeAPIError{statusCode: http.StatusUnauthorized, message: "Bad credentials"}}
+	effects := &forgeWaitTestEffects{name: "GitHub", observeErr: &forgeAPIError{statusCode: http.StatusForbidden, message: "Forbidden"}}
 	c := NewFactoryController(s, effects, clock.now)
 	if err := c.Recover(context.Background()); err != nil {
 		t.Fatalf("Recover: %v", err)

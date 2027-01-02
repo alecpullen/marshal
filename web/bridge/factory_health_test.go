@@ -117,3 +117,27 @@ func TestFactoryHealthReportsAForgePause(t *testing.T) {
 		t.Fatalf("a lifted pause is still served: %s", got.ForgePausedTil)
 	}
 }
+
+func TestFactoryHealthReportsARefusedToken(t *testing.T) {
+	x := newResilienceFixture(t, failFor(unauthorizedError()))
+	i := resilienceItem(t, x.s, "plan", nil)
+	first := x.clock.now()
+	x.tick(t)
+
+	h := x.c.Health()
+	if len(h.TokenRefusals) != 1 {
+		t.Fatalf("token refusals = %+v, want one", h.TokenRefusals)
+	}
+	got := h.TokenRefusals[0]
+	if got.RepoID != i.RepoID || got.Forge != x.c.forgeDisplayName(i) || !got.Since.Equal(first) {
+		t.Fatalf("refusal served as %+v, want repo %s, forge %q, since %s", got, i.RepoID, x.c.forgeDisplayName(i), first)
+	}
+
+	// A good read ends the refusal and health says nothing of it.
+	x.f.setScript(func(_ int, it FactoryItem) (FactoryObservation, error) { return resilienceGoodObservation(it), nil })
+	x.clock.advance(factoryTokenRecheckEvery)
+	x.tick(t)
+	if got := x.c.Health(); len(got.TokenRefusals) != 0 {
+		t.Fatalf("a refused token is still served after a good read: %+v", got.TokenRefusals)
+	}
+}

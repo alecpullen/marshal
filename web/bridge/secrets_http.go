@@ -82,6 +82,7 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.fleet.auditf(AuditEvent{Event: AuditSecretSet, OwnerID: DefaultOwnerID, Detail: secretRefPrefix + path})
+	s.fleet.factory.RetryRefusedTokens()
 	go s.fleet.egressRefresh() // injected values follow the stored secret
 	w.WriteHeader(http.StatusNoContent)
 }

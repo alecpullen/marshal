@@ -826,6 +826,19 @@ List<HealthRow> factoryHealthRows(
     }
   }
 
+  // A repository whose saved token the forge refused with a 401: its items
+  // wait where they are until a token is accepted.
+  for (final refusal in health.tokenRefusals ?? const <FactoryTokenRefusal>[]) {
+    rows.add(
+      HealthRow(
+        '${refusal.forge} refuses the saved token',
+        'Work on ${refusal.repoID} waits. Save a new token in '
+            'Settings › Connections, and it goes on by itself.',
+        tone: HealthTone.warning,
+      ),
+    );
+  }
+
   // The host's early warnings are cards too (health cards H6), after the
   // factory's own rows. An older daemon sends the old words, which are drawn
   // as the title unchanged.

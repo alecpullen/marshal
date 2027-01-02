@@ -86,6 +86,57 @@ void main() {
     expect(credentialIDProblem('ok.id_1-2'), isNull);
   });
 
+  group('providerTypeWords', () {
+    test('a provider type this build does not know is shown as it is', () {
+      expect(providerTypeWords('openai_compatible'), 'OpenAI-compatible');
+      expect(providerTypeWords('ollama'), 'Ollama');
+      expect(providerTypeWords('anthropic'), 'Anthropic');
+      expect(providerTypeWords('openai_codex'), 'ChatGPT');
+      expect(providerTypeWords(''), 'OpenAI-compatible');
+      expect(providerTypeWords('some_new_type'), 'some_new_type');
+    });
+
+    test('a provider\'s description and Type fact use the words', () {
+      final model = ConnectionsModel.fixture(
+        models: ModelsConfig.fromJson({
+          'providers': {
+            'local': {
+              'type': '',
+              'baseUrl': 'http://127.0.0.1:1234/v1',
+              'toolCalling': true,
+              'hasKey': false,
+              'keySource': 'none',
+            },
+            'mystery': {
+              'type': 'some_new_type',
+              'baseUrl': 'https://mystery.example/v1',
+              'toolCalling': true,
+              'hasKey': false,
+              'keySource': 'none',
+            },
+          },
+          'models': <String, dynamic>{},
+          'overrides': <String, dynamic>{},
+          'discovered': <String, dynamic>{},
+          'customAgents': <String>[],
+          'budgets': {
+            'dailyUsd': 0,
+            'perAgentUsd': 0,
+            'onDailyCap': 'pause',
+            'onAgentCap': 'pause',
+          },
+        }),
+      );
+      addTearDown(model.dispose);
+      final local = model.items.firstWhere((one) => one.id == 'local');
+      expect(local.description, 'OpenAI-compatible · http://127.0.0.1:1234/v1');
+      expect(local.facts, contains(('Type', 'OpenAI-compatible')));
+      final mystery = model.items.firstWhere((one) => one.id == 'mystery');
+      expect(mystery.description, 'some_new_type · https://mystery.example/v1');
+      expect(mystery.facts, contains(('Type', 'some_new_type')));
+    });
+  });
+
   group('a repository\'s factory capability report', () {
     ConnectionsModel modelWith(ForgeCapabilityReport report) =>
         ConnectionsModel.fixture(

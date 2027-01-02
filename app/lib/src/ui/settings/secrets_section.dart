@@ -19,7 +19,7 @@ class SecretsSection extends StatelessWidget {
   Widget build(BuildContext context) {
     return SectionPage<SecretRow>(
       title: 'Secrets',
-      subtitle: 'The values Marshal injects, and where each is used',
+      subtitle: 'Values can be replaced, never read back',
       model: model,
       state: state,
       createLabel: 'New secret',

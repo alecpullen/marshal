@@ -165,6 +165,16 @@ const providerTypes = <(String, String, String)>[
   ('ollama', 'Ollama', 'Ollama\'s own endpoints'),
 ];
 
+/// A provider type in words; a type this build does not know is itself.
+String providerTypeWords(String type) {
+  if (type.isEmpty) return 'OpenAI-compatible';
+  if (type == 'openai_codex') return 'ChatGPT';
+  for (final (value, name, _) in providerTypes) {
+    if (value == type) return name;
+  }
+  return type;
+}
+
 /// One entry of the agent's provider catalog, as Connections offers it: what
 /// the form is filled from. The model layer owns it so a screen imports no
 /// wire type (`ui/` never imports `client/`).
@@ -1115,7 +1125,8 @@ class ConnectionsModel extends SectionModel<Connection> {
             kind: ConnectionKind.provider,
             id: name,
             name: name,
-            description: '${provider.type} · ${provider.baseURL}',
+            description:
+                '${providerTypeWords(provider.type)} · ${provider.baseURL}',
             value: subscription
                 ? _subscriptionValue(signIn)
                 : _health(name, provider),
@@ -1126,7 +1137,7 @@ class ConnectionsModel extends SectionModel<Connection> {
             usageAge: _usage?.ageOf(host),
             usageError: _usageError(host, reading),
             facts: [
-              ('Type', provider.type),
+              ('Type', providerTypeWords(provider.type)),
               ('Base URL', provider.baseURL),
               if (subscription)
                 ('Kept in', keptIn.isEmpty ? 'Unknown' : keptIn)

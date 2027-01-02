@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<title>Phone list: work item</title>
+
+
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#AD3D17}
+button{font:inherit;cursor:pointer}
+.mono{font-family:'Geist Mono',monospace}
+</style>
+</head>
+<body data-ready="1">
+
+
+<div style="width:390px;height:844px;position:relative;overflow:hidden;background:#F7F4EE;font-family:Geist,system-ui,sans-serif;color:#1E1B18;font-size:15px;display:flex;flex-direction:column">
+<header style="padding:12px 8px 0;display:flex;align-items:center;gap:4px">
+<a href="#" style="display:flex;align-items:center;gap:2px;font-size:15px;text-decoration:none;padding:10px 8px;min-height:24px"><svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 3 5 8l5 5"></path></svg>Now</a>
+<span style="flex:1"></span>
+<button aria-label="More actions" style="width:44px;height:44px;border:0;background:none;font-size:20px;color:#1E1B18">⋯</button>
+</header>
+<div style="padding:4px 16px 0;display:flex;flex-direction:column;gap:8px">
+<div style="display:flex;align-items:center;gap:8px"><span style="font-size:12px;font-weight:600;color:#AD2840;background:rgba(173,40,64,.08);border-radius:10px;padding:2px 9px">Stopped 5h</span><span style="font-size:13px;color:#5C544C">marshal · studio-box</span></div>
+<h1 style="margin:0;font-size:22px;font-weight:600;line-height:1.25">Restack after the rebase</h1>
+<div style="display:flex;gap:3px;align-items:center"><span style="width:28px;height:4px;border-radius:2px;background:#1E6B45"></span><span style="width:28px;height:4px;border-radius:2px;background:#AD2840"></span><span style="width:28px;height:4px;border-radius:2px;background:#DDD6CA"></span><span style="width:28px;height:4px;border-radius:2px;background:#DDD6CA"></span><span style="width:28px;height:4px;border-radius:2px;background:#DDD6CA"></span><span style="font-size:12px;color:#5C544C;margin-left:8px">Implement · round 1 of 3</span></div>
+</div>
+<nav aria-label="Item views" style="display:flex;gap:20px;padding:12px 16px 0;border-bottom:1px solid #DDD6CA;font-size:14px">
+<a href="#" style="padding:8px 0;color:#1E1B18;font-weight:600;text-decoration:none;border-bottom:2px solid #AD3D17">Overview</a>
+<a href="#" style="padding:8px 0;color:#5C544C;text-decoration:none">Transcript</a>
+<a href="#" style="padding:8px 0;color:#5C544C;text-decoration:none">Changes 12</a>
+<a href="#" style="padding:8px 0;color:#5C544C;text-decoration:none">Checks</a>
+</nav>
+<div style="flex:1;overflow:hidden;padding:14px 16px;display:flex;flex-direction:column;gap:16px">
+<section style="background:#fff;border:1px solid rgba(173,40,64,.45);border-radius:10px;padding:12px 14px">
+<h2 style="margin:0 0 6px;font-size:13px;font-weight:600;color:#AD2840">Why it stopped</h2>
+<p style="margin:0 0 10px;font-size:15px;line-height:1.45">main moved 3 commits since the plan, and two of them touch files this item changes.</p>
+<pre class="mono" style="margin:0;background:rgba(30,27,24,.035);border-radius:6px;padding:8px 10px;font-size:12px;line-height:1.5;white-space:pre-wrap;color:#3d3731">conflict factory_routing.go
+conflict factory_store.go</pre>
+</section>
+<section>
+<h2 style="margin:0 0 4px;font-size:13px;font-weight:600">Plan <span style="color:#756C63;font-weight:400">2 of 5</span></h2>
+<div style="display:flex;gap:10px;padding:7px 0;border-bottom:1px solid #EAE4D9;font-size:14px"><span style="width:16px;color:#1E6B45">✓</span><span style="flex:1;color:#1E1B18">Map the routes the restack touches</span></div><div style="display:flex;gap:10px;padding:7px 0;border-bottom:1px solid #EAE4D9;font-size:14px"><span style="width:16px;color:#1E6B45">✓</span><span style="flex:1;color:#1E1B18">Move route validation onto the selection</span></div><div style="display:flex;gap:10px;padding:7px 0;border-bottom:1px solid #EAE4D9;font-size:14px"><span style="width:16px;color:#AD2840">✕</span><span style="flex:1;color:#1E1B18">Restack onto main, re-run bridge tests</span></div><div style="display:flex;gap:10px;padding:7px 0;border-bottom:1px solid #EAE4D9;font-size:14px"><span style="width:16px;color:#756C63">○</span><span style="flex:1;color:#5C544C">Regenerate the Dart contract</span></div><div style="display:flex;gap:10px;padding:7px 0;border-bottom:1px solid #EAE4D9;font-size:14px"><span style="width:16px;color:#756C63">○</span><span style="flex:1;color:#5C544C">Write down what changed</span></div>
+</section>
+<dl style="margin:0;display:grid;grid-template-columns:84px 1fr;row-gap:8px;font-size:14px">
+<dt style="color:#756C63">Priority</dt><dd style="margin:0">↑ Urgent, inherited</dd>
+<dt style="color:#756C63">PR</dt><dd style="margin:0"><a href="#">#108</a> draft · 1 of 1 checks</dd>
+<dt style="color:#756C63">Model</dt><dd style="margin:0" class="mono">claude-sonnet-5-5</dd>
+<dt style="color:#756C63">Spend</dt><dd style="margin:0">$0.84</dd>
+</dl>
+</div>
+<div style="flex:none;padding:12px 16px 30px;background:#F7F4EE;border-top:1px solid #DDD6CA;display:flex;gap:10px">
+<button style="flex:0 0 auto;min-height:48px;padding:0 18px;border-radius:10px;border:1px solid #DDD6CA;background:#fff;font-size:15px;color:#1E1B18">Retry as is</button>
+<button style="flex:1;min-height:48px;border-radius:10px;border:0;background:#AD3D17;color:#fff;font-size:15px;font-weight:600">Retry on new base</button>
+</div>
+</div>
+
+
+
+
+</body></html>

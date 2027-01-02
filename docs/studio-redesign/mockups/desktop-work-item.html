@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<title>Dense: work item</title>
+
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F7F4EE}
+a{color:#AD3D17}a:hover{color:#7d2a0f}
+button{font:inherit;cursor:pointer}
+.btn{border:1px solid #DDD6CA;background:#fff;border-radius:6px;padding:5px 11px;font-size:12px;color:#1E1B18;white-space:nowrap}
+.btnp{border:1px solid #AD3D17;background:#AD3D17;color:#fff;border-radius:6px;padding:5px 11px;font-size:12px;font-weight:500;white-space:nowrap}
+.li{display:flex;gap:10px;align-items:flex-start;padding:7px 10px;border-radius:6px}
+.mono{font-family:'Geist Mono',monospace}
+.h{font-size:12px;font-weight:600;margin:0 0 8px}
+</style>
+</head>
+<body data-ready="1">
+
+
+<div style="display:flex;min-height:900px;font-family:Geist,system-ui,sans-serif;color:#1E1B18;background:#F7F4EE;font-size:13px">
+
+<nav aria-label="Studio" style="flex:0 0 52px;background:#EFEBE3;border-right:1px solid #DDD6CA;display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 0">
+<span style="width:20px;height:20px;border-radius:5px;background:#1E1B18;margin-bottom:8px"></span>
+<a href="#" aria-label="Now" style="padding:7px;border-radius:6px;color:#3d3731"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 5v3l2 1.5"></path></svg></a>
+<a href="#" aria-label="Work" style="padding:7px;border-radius:6px;color:#1E1B18;background:rgba(173,61,23,.11)"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"></path></svg></a>
+<a href="#" aria-label="Pull requests" style="padding:7px;border-radius:6px;color:#3d3731"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="5" cy="4" r="1.5"></circle><circle cx="5" cy="12" r="1.5"></circle><circle cx="11" cy="12" r="1.5"></circle><path d="M5 5.5v5M11 10.5V7a2 2 0 0 0-2-2H7"></path></svg></a>
+</nav>
+
+<section aria-label="Work" style="flex:0 0 300px;border-right:1px solid #DDD6CA;padding:12px 8px;box-sizing:border-box">
+<div style="display:flex;align-items:center;gap:8px;padding:0 8px 10px"><h2 style="margin:0;font-size:14px;font-weight:600">Work</h2><span style="color:#756C63">11</span><span style="flex:1"></span><button class="btn" style="padding:3px 8px">Waiting on ▾</button></div>
+
+<div style="font-size:11px;font-weight:600;color:#805200;padding:10px 10px 4px">Needs you</div>
+
+<a href="#" class="li" style="background:transparent;color:inherit;text-decoration:none">
+<span style="width:7px;height:7px;border-radius:50%;background:#805200;margin-top:5px;flex:none"></span>
+<span style="min-width:0;flex:1"><span style="display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Restack the capture branch</span><span style="display:block;font-size:12px;color:#5C544C;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Asks about the old shim</span></span>
+<span class="mono" style="font-size:11px;color:#756C63">6h</span>
+</a>
+
+<a href="#" class="li" style="background:transparent;color:inherit;text-decoration:none">
+<span style="width:7px;height:7px;border-radius:50%;background:#805200;margin-top:5px;flex:none"></span>
+<span style="min-width:0;flex:1"><span style="display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Reliable capture: the stream</span><span style="display:block;font-size:12px;color:#5C544C;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">3 plans to review</span></span>
+<span class="mono" style="font-size:11px;color:#756C63">40m</span>
+</a>
+
+
+<div style="font-size:11px;font-weight:600;color:#AD2840;padding:10px 10px 4px">Stopped</div>
+
+<a href="#" class="li" style="background:rgba(173,61,23,.09);color:inherit;text-decoration:none">
+<span style="width:7px;height:7px;border-radius:50%;background:#AD2840;margin-top:5px;flex:none"></span>
+<span style="min-width:0;flex:1"><span style="display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Restack after the rebase</span><span style="display:block;font-size:12px;color:#5C544C;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">main moved 3 commits</span></span>
+<span class="mono" style="font-size:11px;color:#756C63">5h</span>
+</a>
+
+
+<div style="font-size:11px;font-weight:600;color:#036399;padding:10px 10px 4px">Running</div>
+
+<a href="#" class="li" style="background:transparent;color:inherit;text-decoration:none">
+<span style="width:7px;height:7px;border-radius:50%;background:#036399;margin-top:5px;flex:none"></span>
+<span style="min-width:0;flex:1"><span style="display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Telemetry host reachability chips</span><span style="display:block;font-size:12px;color:#5C544C;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Review · mac-mini</span></span>
+<span class="mono" style="font-size:11px;color:#756C63">12m</span>
+</a>
+
+<a href="#" class="li" style="background:transparent;color:inherit;text-decoration:none">
+<span style="width:7px;height:7px;border-radius:50%;background:#036399;margin-top:5px;flex:none"></span>
+<span style="min-width:0;flex:1"><span style="display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Checks station on the assembly line</span><span style="display:block;font-size:12px;color:#5C544C;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Checks · 2 of 3</span></span>
+<span class="mono" style="font-size:11px;color:#756C63">4m</span>
+</a>
+
+<a href="#" class="li" style="background:transparent;color:inherit;text-decoration:none">
+<span style="width:7px;height:7px;border-radius:50%;background:#036399;margin-top:5px;flex:none"></span>
+<span style="min-width:0;flex:1"><span style="display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Make the Floor read well on a phone</span><span style="display:block;font-size:12px;color:#5C544C;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Implement · 3 of 7</span></span>
+<span class="mono" style="font-size:11px;color:#756C63">22m</span>
+</a>
+
+
+<div style="font-size:11px;font-weight:600;color:#1E6B45;padding:10px 10px 4px">Ready to merge</div>
+
+<a href="#" class="li" style="background:transparent;color:inherit;text-decoration:none">
+<span style="width:7px;height:7px;border-radius:50%;background:#1E6B45;margin-top:5px;flex:none"></span>
+<span style="min-width:0;flex:1"><span style="display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Worker rack TUI attach handoff</span><span style="display:block;font-size:12px;color:#5C544C;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">#104 · all checks passed</span></span>
+<span class="mono" style="font-size:11px;color:#756C63">1h</span>
+</a>
+
+
+<div style="font-size:11px;font-weight:600;color:#5C544C;padding:10px 10px 4px">Queued</div>
+
+<a href="#" class="li" style="background:transparent;color:inherit;text-decoration:none">
+<span style="width:7px;height:7px;border-radius:50%;background:#5C544C;margin-top:5px;flex:none"></span>
+<span style="min-width:0;flex:1"><span style="display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Inbox filters keep their order</span><span style="display:block;font-size:12px;color:#5C544C;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">After Telemetry chips</span></span>
+<span class="mono" style="font-size:11px;color:#756C63">—</span>
+</a>
+
+
+</section>
+
+<main style="flex:1 1 560px;min-width:0;display:flex;flex-direction:column">
+<header style="padding:14px 24px 0;display:flex;flex-direction:column;gap:10px">
+<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:#5C544C"><span>marshal</span><span>/</span><span>Work</span><span>/</span><span class="mono">fa-1f3e</span></div>
+<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+<h1 style="margin:0;font-size:18px;font-weight:600">Restack after the rebase</h1>
+<span style="font-size:12px;font-weight:600;color:#AD2840;background:rgba(173,40,64,.08);border-radius:10px;padding:2px 9px">Stopped</span>
+<span style="flex:1"></span>
+<button class="btn">Retry as is</button><button class="btnp">Retry on new base</button><button class="btn" aria-label="More actions">⋯</button>
+</div>
+<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;color:#5C544C;font-size:12px">
+<span style="display:flex;gap:3px" title="Stage: Implement"><span style="width:18px;height:4px;border-radius:2px;background:#1E6B45"></span><span style="width:18px;height:4px;border-radius:2px;background:#AD2840"></span><span style="width:18px;height:4px;border-radius:2px;background:#DDD6CA"></span><span style="width:18px;height:4px;border-radius:2px;background:#DDD6CA"></span><span style="width:18px;height:4px;border-radius:2px;background:#DDD6CA"></span></span>
+<span>Implement · round 1 of 3</span><span>·</span><span>studio-box</span><span>·</span><span class="mono">claude-sonnet-5-5</span><span>·</span><a href="#">PR #108 draft</a><span>·</span><span class="mono">$0.84</span>
+</div>
+<nav aria-label="Item views" style="display:flex;gap:18px;border-bottom:1px solid #DDD6CA;margin-top:4px">
+<a href="#" style="padding:8px 0;color:#1E1B18;font-weight:600;text-decoration:none;border-bottom:2px solid #AD3D17">Overview</a>
+<a href="#" style="padding:8px 0;color:#5C544C;text-decoration:none">Transcript</a>
+<a href="#" style="padding:8px 0;color:#5C544C;text-decoration:none">Changes <span style="color:#756C63">12</span></a>
+<a href="#" style="padding:8px 0;color:#5C544C;text-decoration:none">Checks <span style="color:#756C63">1</span></a>
+<a href="#" style="padding:8px 0;color:#5C544C;text-decoration:none">Plan</a>
+</nav>
+</header>
+
+<div style="display:flex;gap:28px;padding:18px 24px 28px;flex-wrap:wrap">
+<div style="flex:1 1 460px;min-width:0;display:flex;flex-direction:column;gap:22px">
+<section style="border:1px solid rgba(173,40,64,.45);border-radius:8px;padding:14px 16px;background:#fff">
+<h2 class="h" style="color:#AD2840">Why it stopped</h2>
+<p style="margin:0 0 10px;font-size:14px;line-height:1.5">The restack was refused: <b style="font-weight:600">main moved 3 commits</b> since the plan was approved, and two of them touch files this item changes. Retrying on the new base re-runs round 1 against <span class="mono">7c2d4b1</span>.</p>
+<pre class="mono" style="margin:0;background:rgba(30,27,24,.035);border-radius:6px;padding:10px 12px;font-size:11.5px;line-height:1.55;white-space:pre-wrap;color:#3d3731">restack refused: base a1f3e09 → 7c2d4b1
+conflict  web/bridge/factory_routing.go   (+41 −12 on main)
+conflict  web/bridge/factory_store.go     (+8 −3 on main)
+clean     web/bridge/factory_http.go</pre>
+</section>
+
+<section>
+<h2 class="h">Plan <span style="color:#756C63;font-weight:400">2 of 5 done</span></h2>
+
+<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid #EAE4D9">
+<span style="width:16px;text-align:center;color:#1E6B45;font-size:12px">✓</span><span style="flex:1;color:#1E1B18">Map the routes the restack touches</span><span class="mono" style="font-size:11px;color:#756C63">8m</span>
+</div>
+
+<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid #EAE4D9">
+<span style="width:16px;text-align:center;color:#1E6B45;font-size:12px">✓</span><span style="flex:1;color:#1E1B18">Move route validation onto the selection</span><span class="mono" style="font-size:11px;color:#756C63">21m</span>
+</div>
+
+<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid #EAE4D9">
+<span style="width:16px;text-align:center;color:#AD2840;font-size:12px">✕</span><span style="flex:1;color:#1E1B18">Restack onto main and re-run the bridge tests</span><span class="mono" style="font-size:11px;color:#756C63">12m</span>
+</div>
+
+<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid #EAE4D9">
+<span style="width:16px;text-align:center;color:#756C63;font-size:12px">○</span><span style="flex:1;color:#5C544C">Regenerate the Dart contract</span><span class="mono" style="font-size:11px;color:#756C63"></span>
+</div>
+
+<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid #EAE4D9">
+<span style="width:16px;text-align:center;color:#756C63;font-size:12px">○</span><span style="flex:1;color:#5C544C">Write down what changed</span><span class="mono" style="font-size:11px;color:#756C63"></span>
+</div>
+
+</section>
+
+<section>
+<h2 class="h">Agents</h2>
+<div style="display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,1.6fr) 48px;gap:8px 14px;font-size:12px;align-items:center">
+<span style="color:#756C63">Role</span><span style="color:#756C63">Model</span><span style="color:#756C63">Last</span><span style="color:#756C63;text-align:right">Time</span>
+<span><span style="color:#AD2840">●</span> Implementer</span><span class="mono" style="font-size:11px">claude-sonnet-5-5</span><span style="color:#5C544C">Stopped at the restack</span><span class="mono" style="text-align:right;color:#756C63">41m</span>
+<span><span style="color:#756C63">○</span> Reviewer</span><span class="mono" style="font-size:11px">gpt-x</span><span style="color:#5C544C">Not started</span><span class="mono" style="text-align:right;color:#756C63">—</span>
+</div>
+</section>
+</div>
+
+<aside style="flex:0 0 250px;display:flex;flex-direction:column;gap:20px;font-size:12px">
+<section>
+<h2 class="h">Properties</h2>
+<dl style="margin:0;display:grid;grid-template-columns:82px 1fr;row-gap:8px">
+<dt style="color:#756C63">Priority</dt><dd style="margin:0">↑ Urgent <span style="color:#756C63">· inherited from <a href="#">Urgent fix</a></span></dd>
+<dt style="color:#756C63">Rounds</dt><dd style="margin:0">1 of 3 used</dd>
+<dt style="color:#756C63">Branch</dt><dd style="margin:0" class="mono">agent/restack-rebase</dd>
+<dt style="color:#756C63">Checks</dt><dd style="margin:0;color:#1E6B45">1 of 1 passed</dd>
+<dt style="color:#756C63">Started</dt><dd style="margin:0">5h ago by you</dd>
+</dl>
+</section>
+<section>
+<h2 class="h">Needed by</h2>
+<a href="#" style="color:inherit">Telemetry host reachability chips</a>
+</section>
+<section>
+<h2 class="h">Activity</h2>
+<div style="display:flex;gap:8px;padding:3px 0"><span class="mono" style="color:#756C63;width:30px;flex:none">5h</span><span style="color:#3d3731">restack refused</span></div><div style="display:flex;gap:8px;padding:3px 0"><span class="mono" style="color:#756C63;width:30px;flex:none">5h</span><span style="color:#3d3731">round 1 finished</span></div><div style="display:flex;gap:8px;padding:3px 0"><span class="mono" style="color:#756C63;width:30px;flex:none">5h</span><span style="color:#3d3731">tests passed (212)</span></div><div style="display:flex;gap:8px;padding:3px 0"><span class="mono" style="color:#756C63;width:30px;flex:none">6h</span><span style="color:#3d3731">implementer started</span></div><div style="display:flex;gap:8px;padding:3px 0"><span class="mono" style="color:#756C63;width:30px;flex:none">6h</span><span style="color:#3d3731">you approved the plan</span></div>
+<a href="#" style="display:inline-block;margin-top:6px">All activity →</a>
+</section>
+</aside>
+</div>
+</main>
+</div>
+
+
+
+
+</body></html>

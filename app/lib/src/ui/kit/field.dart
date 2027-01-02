@@ -1,3 +1,5 @@
+import 'package:flutter/services.dart'
+    show HardwareKeyboard, KeyDownEvent, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart'
     show InputDecoration, Material, MaterialType, TextField;
@@ -22,9 +24,11 @@ class Field extends StatefulWidget {
     this.mono = false,
     this.autofocus = false,
     this.focusNode,
-  }) : _multiline = false,
+  }) : onSend = null,
+       _multiline = false,
        _search = false,
-       _secret = false;
+       _secret = false,
+       _grow = false;
 
   /// A secret — an API key, a token — whose text is drawn as dots.
   ///
@@ -42,10 +46,12 @@ class Field extends StatefulWidget {
     this.onSubmitted,
     this.autofocus = false,
   }) : focusNode = null,
+       onSend = null,
        mono = false,
        _multiline = false,
        _search = false,
-       _secret = true;
+       _secret = true,
+       _grow = false;
 
   /// A field for prose — a prompt, a body — that starts three lines tall and
   /// grows with what it holds.
@@ -65,9 +71,11 @@ class Field extends StatefulWidget {
     this.mono = false,
     this.autofocus = false,
   }) : focusNode = null,
+       onSend = null,
        _multiline = true,
        _search = false,
-       _secret = false;
+       _secret = false,
+       _grow = false;
 
   /// The sidebar's search: no label above it, and a magnifying glass leads it.
   /// It is the one field without a label of its own, so the mark names it and
@@ -83,10 +91,32 @@ class Field extends StatefulWidget {
     this.autofocus = false,
   }) : label = null,
        error = null,
+       onSend = null,
        mono = false,
        _multiline = false,
        _search = true,
-       _secret = false;
+       _secret = false,
+       _grow = false;
+
+  /// A field with no label above it that stays one line until it needs more
+  /// and sends on Enter, leaving Shift+Enter to make a new line.
+  const Field.grow({
+    super.key,
+    this.controller,
+    this.hint,
+    this.error,
+    this.enabled = true,
+    this.onChanged,
+    this.onSend,
+    this.autofocus = false,
+    this.focusNode,
+  }) : label = null,
+       onSubmitted = null,
+       mono = false,
+       _multiline = false,
+       _search = false,
+       _secret = false,
+       _grow = true;
 
   /// The words above the input. Null in [Field.search] alone, which is led by
   /// its mark instead.
@@ -117,9 +147,13 @@ class Field extends StatefulWidget {
   /// Whether the field takes the keyboard when it opens.
   final bool autofocus;
 
+  /// Runs on Enter alone, for a field that grows as prose is typed.
+  final VoidCallback? onSend;
+
   final bool _multiline;
   final bool _search;
   final bool _secret;
+  final bool _grow;
 
   @override
   State<Field> createState() => _FieldState();
@@ -182,11 +216,13 @@ class _FieldState extends State<Field> {
         ],
         Container(
           constraints: BoxConstraints(
-            minHeight: widget._multiline ? Sizes.touch : Sizes.row,
+            minHeight: widget._multiline || widget._grow
+                ? Sizes.touch
+                : Sizes.row,
           ),
           padding: EdgeInsets.symmetric(
             horizontal: Space.s8,
-            vertical: widget._multiline ? Space.s8 : 0,
+            vertical: widget._multiline || widget._grow ? Space.s8 : 0,
           ),
           alignment: widget._multiline
               ? Alignment.topLeft
@@ -217,8 +253,8 @@ class _FieldState extends State<Field> {
         enabled: widget.enabled,
         onChanged: widget.onChanged,
         onSubmitted: widget.onSubmitted,
-        minLines: widget._multiline ? 3 : null,
-        maxLines: widget._multiline ? null : 1,
+        minLines: widget._grow ? 1 : (widget._multiline ? 3 : null),
+        maxLines: widget._multiline || widget._grow ? null : 1,
         obscureText: widget._secret,
         autocorrect: !widget._secret,
         enableSuggestions: !widget._secret,
@@ -232,7 +268,7 @@ class _FieldState extends State<Field> {
         ),
       ),
     );
-    if (!widget._search) return input;
+    if (!widget._search) return _sendsOnEnter(input);
     return Semantics(
       label: 'Search',
       child: Row(
@@ -242,6 +278,33 @@ class _FieldState extends State<Field> {
           Expanded(child: input),
         ],
       ),
+    );
+  }
+
+  /// Lets Enter send [Field.onSend] while Shift+Enter makes a new line, unless
+  /// an input method is composing.
+  Widget _sendsOnEnter(Widget input) {
+    final onSend = widget.onSend;
+    if (onSend == null) return input;
+    return Focus(
+      canRequestFocus: false,
+      onKeyEvent: (node, event) {
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
+        final key = event.logicalKey;
+        if (key != LogicalKeyboardKey.enter &&
+            key != LogicalKeyboardKey.numpadEnter) {
+          return KeyEventResult.ignored;
+        }
+        if (HardwareKeyboard.instance.isShiftPressed) {
+          return KeyEventResult.ignored;
+        }
+        if (widget.controller?.value.composing.isValid ?? false) {
+          return KeyEventResult.ignored;
+        }
+        onSend();
+        return KeyEventResult.handled;
+      },
+      child: input,
     );
   }
 }

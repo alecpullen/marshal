@@ -202,6 +202,7 @@ MarshalWatch marshalWatch({
   Duration? quiet,
   int checks = 0,
   List<MarshalUpdate>? updates,
+  MarshalReply? reply,
 }) => MarshalWatch(
   commitments: commitments ?? _commitments,
   decisions: decisions ?? [marshalDecision()],
@@ -227,6 +228,7 @@ MarshalWatch marshalWatch({
             cause: 'changes',
           ),
         ],
+    reply: reply,
   ),
 );
 

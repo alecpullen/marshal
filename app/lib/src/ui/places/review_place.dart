@@ -208,10 +208,11 @@ class _ReviewPlaceState extends State<ReviewPlace> {
     // A draft that is not waiting — approved elsewhere, or a link to an id
     // no host lists — has no position among them: offer no steps rather than
     // "0 of N" with dead arrows.
-    final shown = draft != null && waiting.contains(draft);
-    final position = shown ? waiting.indexOf(draft) + 1 : 0;
+    final at = draft == null ? -1 : waiting.indexOf(draft);
+    final shown = at >= 0;
+    final position = at + 1;
     final count = shown ? waiting.length : 0;
-    final key = !shown
+    final key = draft == null || at < 0
         ? 'none'
         : '${draft.host}/${draft.id}/$position/$count/'
               '${waiting.map((each) => '${each.host}/${each.id}').join(',')}';

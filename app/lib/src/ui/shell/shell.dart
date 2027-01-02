@@ -2575,19 +2575,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         _written = next;
         return;
       }
-      _written = next;
       // An address that names a review opens it over Work (RS6), the same as
       // one that started the Studio: the page behind it is the Floor, so
       // closing the sheet lands on Work rather than on whatever page the
-      // person was on before the address arrived.
-      _place = const Place.floor();
-      _floorSelection = null;
-      // Opening or moving the sheet is done once the tree has built: a route
-      // is not pushed or removed while its own screen builds.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        _showReview(next, writeAddress: false);
-      });
+      // person was on before the address arrived. That replaces the page on
+      // screen, so the unsaved-edits guard is asked first.
+      unawaited(_adoptRoutedReview(next));
       return;
     }
     final hadReview =
@@ -2634,18 +2627,34 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     _floorView = _workViewOf(page.place) ?? _floorView;
   }
 
+  /// Opens a review address the router delivered, asking the unsaved guard
+  /// first because the page behind the sheet is replaced by the Floor; a
+  /// person who keeps editing stays put, and the address is put back to the
+  /// place still on screen.
+  Future<void> _adoptRoutedReview(Place next) async {
+    // The router delivers the address while its screen builds, and the guard's
+    // question and the sheet are routes of the navigator: neither is pushed
+    // until the frame is over.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    if (!await _mayLeave()) {
+      if (!mounted) return;
+      _written = _place;
+      openLocation(context, locationOf(_place), replace: true);
+      return;
+    }
+    if (!mounted) return;
+    _written = next;
+    setState(() {
+      _place = const Place.floor();
+      _floorSelection = null;
+    });
+    _showReview(next, writeAddress: false);
+  }
+
   /// Makes [next] the place on screen without asking the guard: the address
   /// already names it.
   void _adoptPlace(Place next) {
-    if (next.kind == PlaceKind.review) {
-      _written = next;
-      _place = const Place.floor();
-      _floorSelection = null;
-      _review.value = next;
-      _reviewSteps.value = null;
-      _scheduleReviewSheet();
-      return;
-    }
     _written = next;
     setState(() {
       _notice = null;

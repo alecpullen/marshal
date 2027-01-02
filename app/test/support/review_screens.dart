@@ -74,11 +74,12 @@ Widget reviewScreen({
   Future<void> Function()? onApprove,
   Future<void> Function(FactoryCrewCommand command)? onChoose,
 }) => _ReviewSheetFrame(
-  // The header draws steps only while the draft on screen is one of the
-  // waiting drafts; an empty or error state has no position to show.
-  steps: state == null || state == StateKind.stale
-      ? DraftReviewSteps(position: 1, count: 3, onNext: () {})
-      : null,
+  // The header draws steps whenever the state still has a draft on screen:
+  // only the states that show no draft at all are offered none.
+  steps: switch (state) {
+    StateKind.empty || StateKind.unavailable || StateKind.unauthorized => null,
+    _ => DraftReviewSteps(position: 1, count: 3, onNext: () {}),
+  },
   child: DraftReviewScreen(
     draft: DraftOnReview(
       id: 'wo-9',

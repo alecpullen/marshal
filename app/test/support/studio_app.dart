@@ -30,6 +30,7 @@ import 'package:marshal_app/src/model/network_model.dart';
 import 'package:marshal_app/src/model/new_work_model.dart';
 import 'package:marshal_app/src/model/notifications_model.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/project_model.dart';
 import 'package:marshal_app/src/model/pulls_model.dart';
 import 'package:marshal_app/src/model/pulls_store.dart';
 import 'package:marshal_app/src/model/queue_model.dart';
@@ -140,6 +141,7 @@ class StudioFixture {
     WidgetTester tester, {
     List<FixtureHost>? hosts,
     List<contract.Thread>? threads,
+    ProjectModel Function(String host, String root)? projectFor,
   }) async {
     final fixture = (await tester.runAsync(
       () => ModelFixture.start(hosts ?? studioHosts()),
@@ -255,6 +257,7 @@ class StudioFixture {
       automationsFor: places.automations,
       libraryFor: places.library,
       settingsFor: places.settings,
+      projectFor: projectFor,
       readPreference: (key) => null,
       writePreference: (key, value) {},
     );

@@ -1,7 +1,9 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:marshal_app/src/client/bridge_client.dart';
 import 'package:marshal_app/src/client/contract.g.dart';
 import 'package:marshal_app/src/model/place.dart';
+import 'package:marshal_app/src/model/project_model.dart';
 import 'package:marshal_app/src/model/route_translation.dart';
 import 'package:marshal_app/src/ui/kit/kit.dart';
 import 'package:marshal_app/src/ui/places/marshal_place.dart';
@@ -113,12 +115,14 @@ void main() {
     WidgetTester tester, {
     List<FixtureHost>? fixtureHosts,
     List<Thread>? threads,
+    ProjectModel Function(String host, String root)? projectFor,
   }) async {
     await window(tester);
     final studio = await StudioFixture.start(
       tester,
       hosts: fixtureHosts ?? hosts(),
       threads: threads,
+      projectFor: projectFor,
     );
     addTearDown(() async {
       await tester.pumpWidget(const SizedBox.shrink());
@@ -296,6 +300,67 @@ void main() {
       expect(find.byType(Sheet), findsNothing);
       expect(find.byType(FloorScreen), findsOneWidget);
       expect(studio.address, '/work');
+    },
+  );
+
+  testWidgets(
+    'a review address delivered after start asks before losing an unsaved edit',
+    (tester) async {
+      late ProjectModel edited;
+      final studio = await startStudio(
+        tester,
+        projectFor: (host, root) => edited = ProjectModel(
+          root: root,
+          name: 'marshal',
+          read: () async => ProjectSettingsVersion(
+            settings: ProjectSettings.fromJson({
+              'routing': {'profile': 'balanced'},
+              'mode': 'act',
+              'intake': {'repoId': 'repo-1'},
+              'factoryDefaults': {'targetBranch': 'main', 'maxRounds': 3},
+            }),
+            etag: 'v1',
+          ),
+          write: (next, etag) async =>
+              ProjectSettingsVersion(settings: next, etag: 'v2'),
+        ),
+      );
+      const projectPlace = Place(
+        PlaceKind.project,
+        host: 'local',
+        id: '/home/u/marshal',
+      );
+      await openStudio(tester, studio, place: projectPlace);
+      expect(find.text('Defaults'), findsOneWidget);
+      await tester.runAsync(() => edited.load());
+      await tester.pump();
+      expect(edited.loaded, isTrue);
+      expect(edited.error, isNull);
+      edited.setRounds('7');
+      await tester.pump();
+      expect(edited.hasUnsavedEdits, isTrue);
+
+      await tester.binding.handlePushRoute('/review/local/wo-1');
+      await settle(tester);
+      expect(find.text('Leave without saving?'), findsOneWidget);
+      expect(inSheet(find.text('First draft')), findsNothing);
+
+      await tester.tap(find.text('Keep editing'));
+      await settle(tester);
+      expect(find.byType(Sheet), findsNothing);
+      expect(find.text('Defaults'), findsOneWidget);
+      expect(find.byType(FloorScreen), findsNothing);
+      expect(studio.address, formatPlace(projectPlace));
+      expect(edited.hasUnsavedEdits, isTrue);
+
+      await tester.binding.handlePushRoute('/review/local/wo-1');
+      await settle(tester);
+      expect(find.text('Leave without saving?'), findsOneWidget);
+      await tester.tap(find.text('Discard the edit'));
+      await settle(tester);
+      expect(find.byType(FloorScreen), findsOneWidget);
+      expect(inSheet(find.text('First draft')), findsOneWidget);
+      expect(studio.address, '/review/local/wo-1');
     },
   );
 

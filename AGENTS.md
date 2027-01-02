@@ -402,8 +402,9 @@ These tests hold the line, in `app/test/` (`cd app && flutter test`):
 per component. The gallery goldens are pinned to Linux — the host CI's `app`
 job runs on (`ubuntu-latest`) — because the test engine rasterizes the bundled
 Geist fonts through the host's text stack and macOS gives different pixels;
-elsewhere the golden tests are skipped and say why. Regenerate on Linux with
-`flutter test --update-goldens test/gallery_test.dart`. As with
+elsewhere the golden tests are skipped and say why. Each gallery section has
+its own light and dark picture under `app/test/goldens/gallery/`; regenerate on
+Linux with `flutter test --update-goldens test/gallery_test.dart`. As with
 `TestWebIsStdlibOnly`, a failure is fixed by using the kit or extending the
 system, never by an exception in the test.
 

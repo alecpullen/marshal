@@ -842,6 +842,9 @@ When a screen needs something the system lacks:
 2. Propose the addition as a change to this document: what it is, when to
    use it, what it must not be used for.
 3. Add it to the kit, to the gallery (`ui/gallery/`), and to the goldens.
+   Each gallery section has its own light and dark picture under
+   `app/test/goldens/gallery/`, so a change regenerates only the sections it
+   touched.
 4. Resume the screen.
 
 These land in one pull request that touches this document. A pull request
@@ -1485,7 +1488,7 @@ widget tree; none needs a daemon.
 | `tooltips_test.dart` | Any screen, pumped with fixture data at each width, contains an icon-only control, dot, chip icon or strip without a tooltip, cut text with no tooltip above it, a disabled button with no reason, or an age without its exact time |
 | `states_test.dart` | A registered screen lacks a case for loading, empty, stale, error, unavailable or unauthorized |
 | `contrast_test.dart` | A token pair in §2 falls below its ratio in either theme |
-| `gallery_test.dart` | A kit component is missing from the gallery, or a gallery golden differs in light or dark |
+| `gallery_test.dart` | A kit component is missing from the gallery, a section's picture differs in light or dark, or a picture belongs to no section |
 | `overflow_test.dart` | Any screen overflows or scrolls sideways at 390, 800 or 1440 wide, or at text scale 2 |
 
 The tests are deliberately blunt. A blunt rule a contributor cannot argue

@@ -179,6 +179,12 @@ type Server struct {
 	// enrolled session, in memory only, so a restart ends every one of them
 	// (marshal_enrollment.go).
 	marshalEnroll *marshalEnrollments
+	// marshalIssueMu serializes issuing an enrollment credential with the sweep
+	// that follows it (marshal_enrollment.go): one issuance at a time, through
+	// its own sweep, so a record written but not yet bound, or a record
+	// re-issued under an ID a sweep already collected as dead, is never removed
+	// by a concurrent sweep.
+	marshalIssueMu sync.Mutex
 	// coordinator is Marshal's own host-local destination: the durable tasks and
 	// the attention read over them (coordinator.go). It is nil on a server with
 	// no fleet state directory, and its routes then answer unavailable.

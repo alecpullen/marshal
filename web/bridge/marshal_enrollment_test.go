@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -617,6 +619,70 @@ func TestIssuingKeepsAnotherLiveClient(t *testing.T) {
 	}
 	if principal, ok := fx.principal(second.Token); !ok || !principal.Builtin {
 		t.Fatalf("the second live client did not authenticate: %+v", principal)
+	}
+}
+
+// TestConcurrentIssuanceKeepsEveryCredential proves issuing credentials and
+// sweeping dead records do not race: a record whose binding is stored right
+// after its row must not be swept by another session's issuance, and every
+// credential a concurrent set of sessions receives still authenticates.
+func TestConcurrentIssuanceKeepsEveryCredential(t *testing.T) {
+	fx := newMarshalEnrollFixture(t)
+	const sessions = 24
+	for i := 0; i < sessions; i++ {
+		id := fmt.Sprintf("a%d", i)
+		fx.agent(id, fx.root, id, "", "")
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		var wg sync.WaitGroup
+		errs := make(chan string, sessions)
+		tokens := make([]string, sessions)
+		for i := 0; i < sessions; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				sessionID := fmt.Sprintf("a%d", i)
+				body, err := json.Marshal(MarshalEnrollmentRequest{
+					ProjectRoot: fx.root,
+					SessionID:   sessionID,
+				})
+				if err != nil {
+					errs <- err.Error()
+					return
+				}
+				req := httptest.NewRequest(http.MethodPost, marshalEnrollPath, bytes.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				fx.s.SocketHandler().ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					errs <- fmt.Sprintf("%s: %d %s", sessionID, rec.Code, rec.Body.String())
+					return
+				}
+				var out MarshalEnrollmentResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+					errs <- err.Error()
+					return
+				}
+				if out.State != marshalStateConnected || out.Token == "" {
+					errs <- fmt.Sprintf("%s: %+v", sessionID, out)
+					return
+				}
+				tokens[i] = out.Token
+			}(i)
+		}
+		wg.Wait()
+		close(errs)
+		for msg := range errs {
+			t.Fatalf("attempt %d: %s", attempt, msg)
+		}
+		if got := len(fx.enrolledClients()); got != sessions {
+			t.Fatalf("attempt %d: client records = %d, want %d", attempt, got, sessions)
+		}
+		for i, token := range tokens {
+			if _, ok := fx.principal(token); !ok {
+				t.Fatalf("attempt %d: session a%d lost its credential", attempt, i)
+			}
+		}
 	}
 }
 

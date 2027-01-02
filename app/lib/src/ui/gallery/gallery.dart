@@ -262,6 +262,7 @@ class _GalleryState extends State<Gallery> {
         ..._section('Sheet', [
           Box(child: _sheet(context)),
           _fullHeightSheet(context),
+          _wideFullHeightSheet(context),
         ]),
         ..._section('Tip', [_tip(e)]),
         ..._section('Peek', [_peek()]),
@@ -4289,6 +4290,25 @@ class _GalleryState extends State<Gallery> {
         child: Text(
           'The check fails on the retry, not the first run. A worker is '
           'waiting on your answer before it changes the test.',
+        ),
+      ),
+    ),
+  );
+
+  /// A `fullHeightWide` sheet at the review's width: a short body still fills
+  /// the height the frame leaves (design-system.md §10).
+  Widget _wideFullHeightSheet(BuildContext context) => SizedBox(
+    width: Layout.reviewSheet,
+    height: 320,
+    child: Sheet(
+      title: 'Review',
+      maxWidth: Layout.reviewSheet,
+      fullHeightWide: true,
+      scrollable: false,
+      child: Center(
+        child: Text(
+          'A short body that still fills the frame.',
+          style: Ember.of(context).body,
         ),
       ),
     ),

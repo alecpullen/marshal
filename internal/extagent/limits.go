@@ -3,6 +3,7 @@ package extagent
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,9 +22,22 @@ const ThreadServer = "marshal"
 // renames a client's server when a project or the person already has one.
 const serverNamePrefix = "marshal-"
 
-// newServerName is a fresh name for Marshal's server, made for each engine:
-// "marshal-" and eight random hexadecimal digits.
-func newServerName() string {
+// serverNameOf is what Marshal's server is called for a session: "marshal-"
+// and the first eight hexadecimal digits of the SHA-256 of
+// "antigravity-server:" and the session id, so a new process loading the same
+// session names the same server. An empty session id gives a random name, as
+// before.
+func serverNameOf(sessionID string) string {
+	if sessionID == "" {
+		return randomServerName()
+	}
+	sum := sha256.Sum256([]byte("antigravity-server:" + sessionID))
+	return serverNamePrefix + hex.EncodeToString(sum[:4])
+}
+
+// randomServerName is a fresh name for Marshal's server: "marshal-" and eight
+// random hexadecimal digits.
+func randomServerName() string {
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return fmt.Sprintf("%s%08x", serverNamePrefix, uint32(time.Now().UnixNano()))
@@ -92,11 +106,18 @@ func (l Limits) sessionParams(kind, serverName string, params map[string]any) er
 			"name": serverName, "command": l.Command, "args": l.Args, "env": []any{},
 		}}
 		params["_meta"] = map[string]any{"antigravity": map[string]any{
-			"systemPrompt": map[string]any{"append": l.Instructions},
+			"systemPrompt": map[string]any{"append": antigravityPrompt(l.Instructions, serverName)},
 		}}
 		return nil
 	}
 	return ErrNotLimited
+}
+
+// antigravityPrompt is the instructions followed by the sentence telling the
+// model the exact name of Marshal's server, which Antigravity may rename.
+func antigravityPrompt(instructions, serverName string) string {
+	return instructions + "\n\nMarshal's tools are on the MCP server named `" + serverName +
+		"`. Use exactly that name as the server name in every tool call."
 }
 
 // limitedArgs are the arguments a process needs to be limited, nil for an

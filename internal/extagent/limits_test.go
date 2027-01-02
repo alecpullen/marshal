@@ -414,6 +414,63 @@ func limitedAntigravityFixture(t *testing.T, limits *extagent.Limits) (*fixture,
 	return f, dir
 }
 
+// limitedAntigravitySessionFixture is limitedAntigravityFixture for a session
+// with the given id, over store when it is not nil.
+func limitedAntigravitySessionFixture(t *testing.T, sessionID string, store *fakeStore) (*fixture, string) {
+	t.Helper()
+	limits := limitedLimits(nil)
+	dir := filepath.Join(t.TempDir(), config.ExternalAgentMainAccount)
+	f := newFixtureWithSessionID(t, sessionID, func(d *extagent.Deps) {
+		d.Name = "antigravity"
+		d.Limits = limits
+		if store != nil {
+			d.Store = store
+		}
+	})
+	f.agent.Modes = []string{"default"}
+	f.agent.Version = "1.6.4"
+	f.setCfg(func(cfg *config.ExternalAgentConfig) { *cfg = antigravityEngineConfig(dir) })
+	return f, dir
+}
+
+// antigravityServerName is the name of the one MCP server in a call's params.
+func antigravityServerName(t *testing.T, params map[string]any) string {
+	t.Helper()
+	servers, _ := params["mcpServers"].([]any)
+	if len(servers) != 1 {
+		t.Fatalf("mcpServers = %v, want one server", params["mcpServers"])
+	}
+	server, _ := servers[0].(map[string]any)
+	name, _ := server["name"].(string)
+	if name == "" {
+		t.Fatalf("mcpServers = %v, want a named server", params["mcpServers"])
+	}
+	return name
+}
+
+// antigravityAppendedPrompt is the system prompt appended in a call's params.
+func antigravityAppendedPrompt(t *testing.T, params map[string]any) string {
+	t.Helper()
+	meta, _ := params["_meta"].(map[string]any)
+	antigravity, _ := meta["antigravity"].(map[string]any)
+	prompt, _ := antigravity["systemPrompt"].(map[string]any)
+	appended, _ := prompt["append"].(string)
+	return appended
+}
+
+// okTurn answers every turn with a short end.
+func okTurn(turn *extagenttest.Turn, text string) (string, error) {
+	turn.Text("ok")
+	return "end_turn", nil
+}
+
+// expectedAntigravityPrompt is the instructions plus the sentence naming
+// Marshal's server, as Antigravity's appended system prompt carries it.
+func expectedAntigravityPrompt(instructions, server string) string {
+	return instructions + "\n\nMarshal's tools are on the MCP server named `" + server +
+		"`. Use exactly that name as the server name in every tool call."
+}
+
 // expectedAntigravityParams is the whole params map a limited Antigravity call
 // sends, with server as the engine's own name for Marshal's server.
 func expectedAntigravityParams(cwd, server, sessionID string) map[string]any {
@@ -426,7 +483,7 @@ func expectedAntigravityParams(cwd, server, sessionID string) map[string]any {
 			"env":     []any{},
 		}},
 		"_meta": map[string]any{"antigravity": map[string]any{
-			"systemPrompt": map[string]any{"append": limitedInstructions},
+			"systemPrompt": map[string]any{"append": expectedAntigravityPrompt(limitedInstructions, server)},
 		}},
 	}
 	if sessionID != "" {
@@ -503,6 +560,124 @@ func TestALimitedAntigravityStartsAsMarshalsAgent(t *testing.T) {
 	wantLoad := expectedAntigravityParams(f.dir, server, "s1")
 	if got := paramsOf(t, f.agent, "session/load", 0); !reflect.DeepEqual(got, wantLoad) {
 		t.Fatalf("session/load params =\n%v\nwant\n%v", got, wantLoad)
+	}
+}
+
+// TestTheServerNameIsTheSessionsOwn: one session id gives the same name every
+// time, two ids give two names, and every name is marshal- and eight
+// hexadecimal digits.
+func TestTheServerNameIsTheSessionsOwn(t *testing.T) {
+	nameFor := func(sessionID string) string {
+		t.Helper()
+		f, _ := limitedAntigravitySessionFixture(t, sessionID, nil)
+		f.agent.Turn = okTurn
+		if err := f.run("go"); err != nil {
+			t.Fatalf("Run for session %q: %v", sessionID, err)
+		}
+		return antigravityServerName(t, paramsOf(t, f.agent, "session/new", 0))
+	}
+	pattern := regexp.MustCompile(`^marshal-[0-9a-f]{8}$`)
+	names := map[string]string{}
+	for _, id := range []string{"session-one", "session-two"} {
+		names[id] = nameFor(id)
+		if !pattern.MatchString(names[id]) {
+			t.Errorf("server name for %q = %q, want marshal- and eight hex digits", id, names[id])
+		}
+	}
+	if again := nameFor("session-one"); again != names["session-one"] {
+		t.Fatalf("same session gave %q then %q", names["session-one"], again)
+	}
+	if names["session-one"] == names["session-two"] {
+		t.Fatalf("two sessions gave the same server name %q", names["session-one"])
+	}
+	if empty := nameFor(""); !pattern.MatchString(empty) {
+		t.Errorf("server name without a session id = %q, want marshal- and eight hex digits", empty)
+	}
+}
+
+// TestALoadedAntigravitySessionKeepsItsServerName: a new process loading the
+// same session names Marshal's server as the process that created it did.
+func TestALoadedAntigravitySessionKeepsItsServerName(t *testing.T) {
+	first, _ := limitedAntigravitySessionFixture(t, "sess-shared", nil)
+	first.agent.LoadSession = true
+	first.agent.Turn = okTurn
+	if err := first.run("first"); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	created := antigravityServerName(t, paramsOf(t, first.agent, "session/new", 0))
+
+	second, _ := limitedAntigravitySessionFixture(t, "sess-shared", first.store)
+	second.agent.LoadSession = true
+	second.agent.Turn = okTurn
+	if err := second.run("second"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	if got := len(calls(second.agent, "session/load")); got != 1 {
+		t.Fatalf("session/load was called %d times, want 1", got)
+	}
+	loaded := antigravityServerName(t, paramsOf(t, second.agent, "session/load", 0))
+	if loaded != created {
+		t.Fatalf("session/load server name = %q, want session/new's %q", loaded, created)
+	}
+	prompt := antigravityAppendedPrompt(t, paramsOf(t, second.agent, "session/load", 0))
+	if !strings.Contains(prompt, "`"+loaded+"`") {
+		t.Fatalf("session/load prompt does not name the server %q: %q", loaded, prompt)
+	}
+}
+
+// TestALimitedAntigravityIsToldItsServersName: the appended prompt at both
+// session/new and session/load ends with the sentence naming the server, and
+// names the same server mcpServers does.
+func TestALimitedAntigravityIsToldItsServersName(t *testing.T) {
+	f, _ := limitedAntigravityFixture(t, nil)
+	f.agent.LoadSession = true
+	f.agent.Turn = okTurn
+	if err := f.run("first"); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	f.setCfg(func(cfg *config.ExternalAgentConfig) { cfg.Args = []string{"acp", "--restarted"} })
+	if err := f.run("second"); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+
+	var created string
+	for _, call := range []struct {
+		method string
+		index  int
+	}{
+		{method: "session/new", index: 0},
+		{method: "session/load", index: 0},
+	} {
+		params := paramsOf(t, f.agent, call.method, call.index)
+		server := antigravityServerName(t, params)
+		if call.method == "session/new" {
+			created = server
+		} else if server != created {
+			t.Errorf("%s server name = %q, want session/new's %q", call.method, server, created)
+		}
+		want := expectedAntigravityPrompt(limitedInstructions, server)
+		if got := antigravityAppendedPrompt(t, params); got != want {
+			t.Errorf("%s appended prompt =\n%q\nwant\n%q", call.method, got, want)
+		}
+	}
+}
+
+// TestClaudesInstructionsAreUnchanged: Claude's appended prompt is the
+// instructions alone.
+func TestClaudesInstructionsAreUnchanged(t *testing.T) {
+	f := newLimitedFixture(t, nil)
+	f.agent.Turn = okTurn
+	if err := f.run("go"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	params := paramsOf(t, f.agent, "session/new", 0)
+	meta, _ := params["_meta"].(map[string]any)
+	claude, _ := meta["claudeCode"].(map[string]any)
+	options, _ := claude["options"].(map[string]any)
+	prompt, _ := options["systemPrompt"].(map[string]any)
+	got, _ := prompt["append"].(string)
+	if got != limitedInstructions {
+		t.Fatalf("Claude appended prompt = %q, want %q", got, limitedInstructions)
 	}
 }
 

@@ -157,9 +157,9 @@ type Engine struct {
 	kind string
 
 	// serverName is what this engine calls Marshal's MCP server for an agent
-	// that renames a client's server: "marshal-" and eight random hexadecimal
-	// digits, made once and used for the engine's whole life. Other agents are
-	// given ThreadServer.
+	// that renames a client's server: "marshal-" and eight hexadecimal digits
+	// derived from the session id, so a process that loads the same session
+	// names it the same. Other agents are given ThreadServer.
 	serverName string
 
 	// stopCh carries the name of a tool a limited turn tried to use that is not
@@ -204,12 +204,16 @@ func New(d Deps, opts ...Option) *Engine {
 		// beside it is ignored so the two cannot disagree.
 		d.Server = nil
 	}
+	sessionID := ""
+	if d.State != nil {
+		sessionID = d.State.SessionID()
+	}
 	e := &Engine{
 		deps:        d,
 		now:         now,
 		log:         logger,
 		cancelBound: defaultCancelBound,
-		serverName:  newServerName(),
+		serverName:  serverNameOf(sessionID),
 	}
 	e.closedCtx, e.closedCancel = context.WithCancel(context.Background())
 	for _, opt := range opts {

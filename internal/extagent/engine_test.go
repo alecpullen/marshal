@@ -145,15 +145,33 @@ func newFixtureWith(t *testing.T, configure func(*extagent.Deps), opts ...extage
 // given one, for a test that needs rules the policy engine reads at build.
 func newFixtureWithConfig(t *testing.T, cfg config.Config, configure func(*extagent.Deps), opts ...extagent.Option) *fixture {
 	t.Helper()
+	dir := t.TempDir()
+	state := session.New(cfg, dir, time.Unix(1000, 0), session.Persistence{})
+	return newFixtureWithState(t, dir, state, configure, opts...)
+}
+
+// newFixtureWithSessionID is newFixtureWith whose session carries the given
+// id, for a test about what an engine derives from its session.
+func newFixtureWithSessionID(t *testing.T, sessionID string, configure func(*extagent.Deps), opts ...extagent.Option) *fixture {
+	t.Helper()
+	cfg := config.Default()
+	dir := t.TempDir()
+	state := session.New(cfg, dir, time.Unix(1000, 0), session.Persistence{SessionID: sessionID})
+	return newFixtureWithState(t, dir, state, configure, opts...)
+}
+
+// newFixtureWithState is newFixtureWithConfig over an existing session state.
+func newFixtureWithState(t *testing.T, dir string, state *session.State, configure func(*extagent.Deps), opts ...extagent.Option) *fixture {
+	t.Helper()
 	f := &fixture{
 		t:       t,
-		dir:     t.TempDir(),
+		dir:     dir,
+		state:   state,
 		agent:   &extagenttest.Agent{},
 		store:   &fakeStore{},
 		allowed: true,
 		cfg:     config.ExternalAgentConfig{Label: "Claude Code", Command: "claude"},
 	}
-	f.state = session.New(cfg, f.dir, time.Unix(1000, 0), session.Persistence{})
 	deps := extagent.Deps{
 		Name:  "claude-code",
 		State: f.state,

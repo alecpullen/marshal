@@ -102,9 +102,12 @@ func TestLiveLimitedAntigravity(t *testing.T) {
 		AskMode: "default", ActMode: "default", Dir: dir,
 	}
 
+	// Both processes are the same Marshal session, so they derive the same
+	// name for Marshal's server.
+	const liveSessionID = "live-limited-antigravity"
 	store := &antigravityLiveStore{liveStore: &liveStore{}, model: model}
 	makeEngine := func(recorder *liveCallRecorder) *Engine {
-		state := session.New(config.Default(), repo, time.Now(), session.Persistence{})
+		state := session.New(config.Default(), repo, time.Now(), session.Persistence{SessionID: liveSessionID})
 		e := New(Deps{
 			Name:  "antigravity",
 			State: state,
